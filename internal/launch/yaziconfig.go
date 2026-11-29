@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -200,7 +201,7 @@ func buildPlugins(dst, user string, assets fs.FS) error {
 	userPlugins := filepath.Join(user, "plugins")
 	if entries, err := os.ReadDir(userPlugins); err == nil {
 		for _, e := range entries {
-			if !e.IsDir() || containsFold(ownPlugins, e.Name()) {
+			if !e.IsDir() || slices.ContainsFunc(ownPlugins, func(p string) bool { return strings.EqualFold(p, e.Name()) }) {
 				continue
 			}
 			keep[strings.ToLower(e.Name())] = struct{}{}
@@ -232,15 +233,6 @@ func buildPlugins(dst, user string, assets fs.FS) error {
 		}
 	}
 	return nil
-}
-
-func containsFold(list []string, s string) bool {
-	for _, item := range list {
-		if strings.EqualFold(item, s) {
-			return true
-		}
-	}
-	return false
 }
 
 // MergeToml は baseText に overlay を重ねる。baseText が空か壊れている場合は overlay だけを使い、
@@ -287,10 +279,10 @@ func mergeTomlTables(target, overlay map[string]any) {
 			if bList, ok := bv.([]any); ok {
 				switch {
 				case strings.HasPrefix(key, "prepend_"):
-					target[key] = concatAny(oList, bList)
+					target[key] = slices.Concat(oList, bList)
 					continue
 				case strings.HasPrefix(key, "append_"):
-					target[key] = concatAny(bList, oList)
+					target[key] = slices.Concat(bList, oList)
 					continue
 				}
 			}
@@ -300,9 +292,3 @@ func mergeTomlTables(target, overlay map[string]any) {
 	}
 }
 
-func concatAny(a, b []any) []any {
-	result := make([]any, 0, len(a)+len(b))
-	result = append(result, a...)
-	result = append(result, b...)
-	return result
-}

@@ -2,6 +2,7 @@ package launch
 
 import (
 	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"io/fs"
 	"os"
@@ -129,12 +130,8 @@ func isGUIDN(s string) bool {
 	if len(s) != 32 {
 		return false
 	}
-	for _, c := range s {
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
-			return false
-		}
-	}
-	return true
+	_, err := hex.DecodeString(s)
+	return err == nil
 }
 
 // startDebugLog は起動ごとのログフォルダを作って記録を始める。起動ごとにフォルダが増えるので、古いものは消す。
