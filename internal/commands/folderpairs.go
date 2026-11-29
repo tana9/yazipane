@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -117,8 +117,8 @@ func ListPairs(dir string) ([]Pair, error) {
 		}
 		result = append(result, Pair{lines[0], lines[1], lines[2]})
 	}
-	sort.Slice(result, func(i, j int) bool {
-		return strings.ToLower(result[i].Name) < strings.ToLower(result[j].Name)
+	slices.SortFunc(result, func(a, b Pair) int {
+		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
 	})
 	return result, nil
 }

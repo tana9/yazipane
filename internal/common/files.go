@@ -5,7 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -117,7 +117,7 @@ func SyncDir(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	sort.Slice(staleDirs, func(i, j int) bool { return len(staleDirs[i]) > len(staleDirs[j]) })
+	slices.SortFunc(staleDirs, func(a, b string) int { return len(b) - len(a) })
 	for _, p := range staleDirs {
 		if _, err := os.Stat(p); err == nil {
 			if err := os.RemoveAll(p); err != nil {

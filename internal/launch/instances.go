@@ -7,7 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -90,7 +90,7 @@ func (i *Instances) Alive() []InstanceEntry {
 			RemoveInstance(file)
 		}
 	}
-	sort.Slice(list, func(a, b int) bool { return list[a].t.After(list[b].t) })
+	slices.SortFunc(list, func(a, b withTime) int { return b.t.Compare(a.t) })
 	result := make([]InstanceEntry, len(list))
 	for idx, x := range list {
 		result[idx] = x.entry

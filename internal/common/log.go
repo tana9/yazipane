@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"syscall"
 	"time"
 )
@@ -42,7 +42,7 @@ func Prune(root string, keep int) {
 		}
 		dirs = append(dirs, dirInfo{filepath.Join(root, e.Name()), creationTime(info)})
 	}
-	sort.Slice(dirs, func(i, j int) bool { return dirs[i].created.After(dirs[j].created) })
+	slices.SortFunc(dirs, func(a, b dirInfo) int { return b.created.Compare(a.created) })
 	if len(dirs) <= keep {
 		return
 	}
