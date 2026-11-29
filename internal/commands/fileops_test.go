@@ -1,0 +1,280 @@
+package commands
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/tana9/yazipane/internal/testutil"
+)
+
+// IFileOperation でのコピー / 移動と、件数の数え方。
+// ダイアログを出さないフラグ（FOFSilent など）を付け、一時フォルダの小さなファイルで実際に動かす。
+
+// テストではダイアログ（進捗・確認・エラー）を出さない
+const fileOpsQuiet = FOFSilent | FOFNoErrorUI
+
+const (
+	fofNoConfirmation = 0x10
+	fofxKeepNewerFile = 0x00400000
+)
+
+type fileOpsFixture struct {
+	t   *testing.T
+	src string
+	dst string
+}
+
+func newFileOpsFixture(t *testing.T) *fileOpsFixture {
+	t.Helper()
+	tmp := t.TempDir()
+	f := &fileOpsFixture{t: t, src: filepath.Join(tmp, "src"), dst: filepath.Join(tmp, "dst")}
+	for _, d := range []string{f.src, f.dst} {
+		if err := os.MkdirAll(d, 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return f
+}
+
+func (f *fileOpsFixture) pathOf(rel string) string {
+	return filepath.Join(filepath.Dir(f.src), rel)
+}
+
+func (f *fileOpsFixture) file(rel, content string) string {
+	f.t.Helper()
+	path := f.pathOf(rel)
+	if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o666); err != nil {
+		f.t.Fatal(err)
+	}
+	return path
+}
+
+// run は IFileOperation が STA のスレッドでしか使えないため、STA で実行する。
+func run(t *testing.T, move bool, dest string, paths []string, flags uint32) OpResult {
+	t.Helper()
+	result, err := testutil.StaRun(func() (OpResult, error) {
+		return Execute(move, dest, paths, flags), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+func TestFileOps_コピーしたファイルとフォルダを1件ずつ数える(t *testing.T) {
+	f := newFileOpsFixture(t)
+	a := f.file(`src/a.txt`, "a")
+	f.file(`src/sub/b.txt`, "b")
+	f.file(`src/sub/c.txt`, "c")
+
+	result := run(t, false, f.dst, []string{a, f.pathOf(`src/sub`)}, fileOpsQuiet)
+
+	// フォルダの中身（b.txt と c.txt）は数えず、渡した 2 件だけを数える
+	want := OpResult{Code: opDone, Succeeded: 2, Skipped: 0, Errors: 0}
+	if result != want {
+		t.Fatalf("got %+v, want %+v", result, want)
+	}
+	if result.Counts() != "2 0 0" {
+		t.Errorf("Counts() = %q", result.Counts())
+	}
+	if _, err := os.Stat(f.pathOf(`dst/a.txt`)); err != nil {
+		t.Error("dst/a.txt が無い")
+	}
+	if _, err := os.Stat(f.pathOf(`dst/sub/c.txt`)); err != nil {
+		t.Error("dst/sub/c.txt が無い")
+	}
+	if _, err := os.Stat(a); err != nil {
+		t.Error("コピー元は残るはず")
+	}
+}
+
+func TestFileOps_移動するとコピー元から消える(t *testing.T) {
+	f := newFileOpsFixture(t)
+	a := f.file("src/a.txt", "a")
+
+	result := run(t, true, f.dst, []string{a}, fileOpsQuiet)
+
+	want := OpResult{Code: opDone, Succeeded: 1}
+	if result != want {
+		t.Fatalf("got %+v, want %+v", result, want)
+	}
+	if _, err := os.Stat(f.pathOf("dst/a.txt")); err != nil {
+		t.Error("dst/a.txt が無い")
+	}
+	if _, err := os.Stat(a); err == nil {
+		t.Error("コピー元に残っている")
+	}
+}
+
+func TestFileOps_同じフォルダへのコピーは別の名前で複製する(t *testing.T) {
+	f := newFileOpsFixture(t)
+	a := f.file("src/a.txt", "a")
+
+	result := run(t, false, f.src, []string{a}, fileOpsQuiet)
+
+	if result.Succeeded != 1 {
+		t.Fatalf("Succeeded = %d, want 1", result.Succeeded)
+	}
+	entries, err := os.ReadDir(f.src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("got %d entries, want 2", len(entries))
+	}
+}
+
+func TestFileOps_同じフォルダへの移動は対象が無い扱い(t *testing.T) {
+	f := newFileOpsFixture(t)
+	a := f.file("src/a.txt", "a")
+
+	if got := run(t, true, f.src, []string{a}, fileOpsQuiet).Code; got != opNothing {
+		t.Fatalf("code = %d, want opNothing", got)
+	}
+}
+
+func TestFileOps_存在しないパスだけなら対象が無い扱い(t *testing.T) {
+	f := newFileOpsFixture(t)
+
+	if got := run(t, false, f.dst, []string{f.pathOf("src/missing.txt")}, fileOpsQuiet).Code; got != opNothing {
+		t.Fatalf("code = %d, want opNothing", got)
+	}
+}
+
+func TestFileOps_同名のファイルを残したときはスキップとして数える(t *testing.T) {
+	f := newFileOpsFixture(t)
+	// コピー先の方が新しければ残す（FOFXKeepNewerFile）。ダイアログでスキップを選んだときと同じく、何もせずに終わる
+	a := f.file("src/a.txt", "old")
+	b := f.file("src/b.txt", "new")
+	f.file("dst/a.txt", "dst is newer")
+
+	result := run(t, false, f.dst, []string{a, b}, fileOpsQuiet|fofNoConfirmation|fofxKeepNewerFile)
+
+	want := OpResult{Code: opDone, Succeeded: 1, Skipped: 1}
+	if result != want {
+		t.Fatalf("got %+v, want %+v", result, want)
+	}
+	content, _ := os.ReadFile(f.pathOf("dst/a.txt"))
+	if string(content) != "dst is newer" {
+		t.Errorf("dst/a.txt = %q", content)
+	}
+}
+
+func TestFileOps_同名のファイルを置き換えたときはできた件数に数える(t *testing.T) {
+	f := newFileOpsFixture(t)
+	a := f.file("src/a.txt", "new")
+	f.file("dst/a.txt", "old")
+
+	result := run(t, false, f.dst, []string{a}, fileOpsQuiet|fofNoConfirmation)
+
+	want := OpResult{Code: opDone, Succeeded: 1}
+	if result != want {
+		t.Fatalf("got %+v, want %+v", result, want)
+	}
+	content, _ := os.ReadFile(f.pathOf("dst/a.txt"))
+	if string(content) != "new" {
+		t.Errorf("dst/a.txt = %q", content)
+	}
+}
+
+func TestFileOps_コピー先が無ければ失敗する(t *testing.T) {
+	f := newFileOpsFixture(t)
+	a := f.file("src/a.txt", "a")
+
+	if got := run(t, false, f.pathOf("missing"), []string{a}, fileOpsQuiet).Code; got != opFailed {
+		t.Fatalf("code = %d, want opFailed", got)
+	}
+}
+
+func TestFileOps_存在しない項目は失敗として数える(t *testing.T) {
+	f := newFileOpsFixture(t)
+	a := f.file("src/a.txt", "a")
+
+	result := run(t, false, f.dst, []string{a, f.pathOf("src/missing.txt")}, fileOpsQuiet)
+	want := OpResult{Code: opDone, Succeeded: 1, Errors: 1}
+	if result != want {
+		t.Fatalf("got %+v, want %+v", result, want)
+	}
+}
+
+func TestFileOps_異なるフォルダの同名ファイルは別名にしない(t *testing.T) {
+	f := newFileOpsFixture(t)
+	same := f.file("dst/same.txt", "same")
+	other := f.file("src/other.txt", "new")
+	f.file("dst/other.txt", "old")
+
+	result := run(t, false, f.dst, []string{same, other}, fileOpsQuiet|fofNoConfirmation)
+	want := OpResult{Code: opDone, Succeeded: 2}
+	if result != want {
+		t.Fatalf("got %+v, want %+v", result, want)
+	}
+	content, _ := os.ReadFile(f.pathOf("dst/other.txt"))
+	if string(content) != "new" {
+		t.Errorf("dst/other.txt = %q", content)
+	}
+	entries, err := os.ReadDir(f.dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 3 {
+		t.Fatalf("got %d entries, want 3", len(entries))
+	}
+}
+
+func TestFileOps_全件移動した場合だけクリップボードを消す(t *testing.T) {
+	cases := []struct {
+		result OpResult
+		count  int
+		want   bool
+	}{
+		{OpResult{Code: opDone, Succeeded: 2}, 2, true},
+		{OpResult{Code: opDone, Succeeded: 1, Skipped: 1}, 2, false},
+		{OpResult{Code: opDone, Succeeded: 1, Errors: 1}, 2, false},
+		{OpResult{Code: opAborted, Succeeded: 2}, 2, false},
+	}
+	for _, c := range cases {
+		if got := shouldClearClipboard(c.result, c.count); got != c.want {
+			t.Errorf("shouldClearClipboard(%+v, %d) = %v, want %v", c.result, c.count, got, c.want)
+		}
+	}
+}
+
+func TestFileOps_先の操作でできたものがあれば後の失敗は失敗の件数に数えて続ける(t *testing.T) {
+	// 1 回目で 2 件できた後、3 件を渡した 2 回目が件数なしで失敗した（パスを解決できない など）
+	total, stop := addResults(OpResult{Code: opDone, Succeeded: 2}, OpResult{Code: opFailed}, 3)
+
+	want := OpResult{Code: opDone, Succeeded: 2, Errors: 3}
+	if total != want || stop {
+		t.Fatalf("got (%+v, %v), want (%+v, false)", total, stop, want)
+	}
+}
+
+func TestFileOps_失敗の件数は進み具合の通知で数えた分と重ねない(t *testing.T) {
+	total, _ := addResults(OpResult{Code: opDone, Succeeded: 1}, OpResult{Code: opFailed, Errors: 2}, 3)
+
+	want := OpResult{Code: opDone, Succeeded: 1, Errors: 3}
+	if total != want {
+		t.Fatalf("got %+v, want %+v", total, want)
+	}
+}
+
+func TestFileOps_できたものが無いまま失敗したら全体を失敗にして止める(t *testing.T) {
+	total, stop := addResults(OpResult{Code: opDone, Skipped: 1}, OpResult{Code: opFailed}, 2)
+
+	if total.Code != opFailed || !stop {
+		t.Fatalf("got (code=%d, stop=%v), want (opFailed, true)", total.Code, stop)
+	}
+}
+
+func TestFileOps_取り消されたら件数を足して止める(t *testing.T) {
+	total, stop := addResults(OpResult{Code: opDone, Succeeded: 2}, OpResult{Code: opAborted, Succeeded: 1}, 3)
+
+	want := OpResult{Code: opAborted, Succeeded: 3}
+	if total != want || !stop {
+		t.Fatalf("got (%+v, %v), want (%+v, true)", total, stop, want)
+	}
+}

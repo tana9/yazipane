@@ -1,0 +1,121 @@
+# AGENTS.md
+
+yazipane のコードを変更するエージェント向けの注意点。プロジェクトの目的・使い方・仕組みは README.md を参照（ここには README に無い制約だけを書く）。
+今後の改善候補は TODO.md にある。調査済みの実装方針は `docs/` に置く（実装したら内容が仕組みの説明として
+ここや README に移っていないか確かめ、古いままなら消す）。
+
+## ビルド・テスト
+
+- 起動中の yazipane は WezTerm の終了まで exe をロックしているので、`task build` / `go build -o publish/yazipane.exe .` は失敗することがある。
+  - 動作確認込みなら `task restart`（終了 → ビルド → 起動）。
+  - ビルドが通るかだけ確かめるなら、別の出力先へ: `go build -o <一時フォルダ>/yazipane.exe .`。
+- 単体テストは `task test`（`tools/test.ps1`。Go の `testing` と、プラグインの Lua テストを実行する）。
+- Go のテストは対象のソースファイルと同じパッケージに `<ファイル名>_test.go` を置く（`internal/commands/fileops.go` → `internal/commands/fileops_test.go`）。
+  - 環境変数・PATH・ホームフォルダを読む処理は、それらを引数で受け取る形（`FindExe(name, path string)` など）を作ってテストする。
+  - 一時フォルダは `t.TempDir()`、シェルの COM（IFileOperation など）は `internal/testutil.StaRun` で STA 相当のゴルーチンから使う。
+  - クリップボードや環境変数など、プロセス全体で共有されるものはテストで書き換えない（`go test` も並列に動く）。
+  - テストしたい非公開の関数は、テストファイルを対象と同じパッケージに置けば直接呼べる（Go の標準の仕組み。`InternalsVisibleTo` 相当の設定は不要）。
+  - カバレッジは `task coverage`（単体テストだけ）と `task coverage-all`（スモークテストも。`tools/coverage.ps1 -Smoke`）。
+    スモークテストは `-cover` 付きでビルドした exe を `GOCOVERDIR` 付きで実行して測る。`GOCOVERDIR` は子プロセス
+    （yazi から呼ばれた yazipane.exe 自身の再帰呼び出しなど）にも引き継がれるため、WezTerm → yazi → yazipane.exe と
+    起動されたものも合算できる。右クリックメニューやドラッグなど、どちらでも動かないものは対象外。
+- `wezterm.lua` は `lua/wezterm_test.lua` で、WezTerm の API を偽物に差し替えてイベント（gui-startup / update-status など）やキーの処理を確かめる。
+- Lua のテストの枠組み（`test` / `eq` / `finish`）は `lua/testing.lua`。
+- `main.lua` は `lua/plugin_test.lua` で、yazi の API を偽物に差し替えて操作ごとの動き（呼ぶサブコマンド・emit・通知）を確かめる。操作を足したり変えたりしたらテストも足す。
+  - キーを足したら、HELP と keymap.toml がそろっているかのテストのため、テスト内の `names` にもキーの表記を足す。
+- yazi 本体での表示・動作と、`init.lua` / `wezterm.lua` は単体テストできない。変更したら `task smoke` で確かめる。
+- Lua や Go を変更したら `task lint` も通す。
+  - Lua は lua-language-server で、yazi / WezTerm の型定義（`tools/lua-check.ps1` でコミットを固定して `.cache/` に取得）を使い、未定義の変数や存在しない API を調べる。
+  - yazi の型定義に無い UI の部品（`Status`、`Current` など）は、スクリプトの `$yaziGlobals` に足す。
+  - Go の書式は `gofmt` が強制する（ゆらぎの余地が無いので提案レベルの確認は不要）。`go vet -unsafeptr=false ./...` も通す
+    （`-unsafeptr=false` の理由は次節）。
+  - 名前の付け方は Go の標準（export する識別子は `PascalCase`、しないものは `camelCase`）。`s_` / `_` のような接頭辞は使わない。
+    Win32 の識別子（GUID など）も変数名はそのまま Go の命名規則に合わせる。
+  - パッケージはフォルダごと（`internal/commands` / `common` / `interop` / `launch`）。
+  - smoke は WezTerm のウィンドウを実際に開き、普段の `%LOCALAPPDATA%\yazipane` を使う（ユーザーに確認してから実行する）。
+  - 右クリックメニュー・ドラッグ・キー操作そのものは smoke の対象外。変更したらユーザーに手動確認を頼む。
+  - 手動確認を頼む前に、自分で `task restart` して変更後の版を起動しておく（ユーザーに再起動を任せない）。
+- exe のサブコマンド（`--transfer` など）は、`go build -o <一時フォルダ>/yazipane.exe .` でビルドした exe を一時フォルダの小さなファイルに対して直接呼んで確かめられる。
+
+## Win32 / COM 相互運用の制約
+
+- リフレクションに頼るコードは書かない（Go では元々一般的ではないが、将来の依存先選びでも避ける）。
+- TOML は `go-toml/v2` 経由で読み書きし、`map[string]any` / `[]any` の汎用構造として操作する（`internal/launch/yaziconfig.go`）。
+- COM は vtable を直接呼ぶ（`internal/interop/com.go`: `Call` / `HRESULT` / `QueryInterface` / `Release` / `Check`）。
+  `go-ole` などのサードパーティ COM ライブラリは使わない。
+- P/Invoke は `golang.org/x/sys/windows` の関数、無ければ `windows.NewLazySystemDLL` + `LazyProc.Call`。
+  複数のファイルで使う Win32 API・構造体（`POINT` / `RECT` など）は `internal/interop/native.go` に置き、ファイル固有のものだけ各ファイルに置く。
+- ダイアログやメニューの持ち主になる見えないウィンドウは `interop.CreateOwnerWindow`（前面化・中央寄せも `interop` 側）を使う。
+- 起動速度（約 0.15 秒）が重要。右クリックのたびに exe が起動されるため、起動時に重い処理を足さない。
+- `go vet` の `unsafeptr` 警告は、vtable やポインタ引数を `uintptr` に変換して syscall 経由で渡すコード全般で必ず出るため、
+  `task lint` / CI では `-unsafeptr=false` で無効にしている。これらが安全な理由（ネイティブ・GC 管理外のメモリを指すポインタの
+  ポインタ⇄uintptr 往復である、または呼び出しの間ローカル変数として参照が生き続ける）は `internal/interop/native.go` の
+  パッケージ doc コメントに書いてある。新しく同種のコードを書くときも、ポインタの元の変数が呼び出しの間生き続けることを確認する
+  （怪しい場合は `runtime.KeepAlive` を呼ぶ。`internal/commands/shellmenu.go` の `invokeCommand` 参照）。
+
+## 方針: yazi / WezTerm でできることはそちらに任せる
+
+- 機能を足す前に、yazi（既定のキー・コマンド・opener・組み込みのプラグイン）と WezTerm（既定のキー・アクション・設定項目）で
+  できないかを確かめる（`wezterm -n show-keys` で WezTerm の既定のキー、yazi の既定の設定は yazi リポジトリの
+  `yazi-config/preset/*.toml`）。できるなら、yazipane はキーを割り当てるか呼び出すだけにする。
+  - 例: Enter で開く（yazi の opener）、y / p の共有（yazi の session プラグイン）、Alt+E（yazi の shell で reveal と同じコマンド）、
+    Ctrl+Shift+Z の 1 画面（WezTerm の TogglePaneZoomState）、幅の調整（WezTerm 既定の Ctrl+Shift+Alt+矢印）。
+- 自前で作るのは、どちらにも無いもの（Windows のシェルとの連携、2 つのペインの連携、ウィンドウのアイコンなど）だけ。
+- 例外: F5 / F6 は yazi の yank / paste を使わず IFileOperation で行う（yank の内容を消さないため。yazi にはヤンクを元に戻す API が無い）。
+- yazi / WezTerm に任せた結果、yazipane の状態（1 画面 / 2 画面など）と食い違う場合は、キーを横取りせず、変化を見つけて合わせる（`wezterm.lua` の定期的な確認）。
+
+## 守ること
+
+- ユーザーの普段の yazi / WezTerm 設定には書き込まない。生成先は `%LOCALAPPDATA%\yazipane` 以下だけ。
+- `assets/` は exe にそのまま埋め込まれる（`//go:embed`）。改行は LF（`.gitattributes`）。
+- `--context-menu` / `--clipboard` / `--drag` / `--transfer` / `--paste` / `--drives` / `--free` は yazi のプラグインから呼ばれ、
+  標準出力（UTF-8）で結果を返す（`main.go` の `pluginCommands` に一覧があり、実装は `internal/commands/`）。
+  新しいサブコマンドは `pluginCommands` に 1 行足す。出力の形式や終了コードを変えるときは `main.lua` 側も合わせる。
+  エラーは stderr にメッセージだけを書き、終了コードで知らせる。
+- ファイルのコピー / 移動（F5 / F6 / Ctrl+V）は yazi の yank / paste ではなく `internal/commands/fileops.go`（IFileOperation）で行う。
+  ユーザーの yank の内容に触れないため。
+  - 件数は進み具合の通知（`IFileOperationProgressSink`。`internal/commands/sink.go` で vtable を自前で組み立てている）で、
+    渡した項目ごとに「できた / スキップ / 失敗」を数える。
+  - IFileOperation は STA のスレッドでしか動かない。テスト（`fileops_test.go`）は `testutil.StaRun` で専用のゴルーチンを作り、
+    ダイアログを出さないフラグ（`FOFSilent` など）を付けて実行する。
+- 新しいキーを足したら、`keymap.toml`、README のショートカット表、`main.lua` の `HELP`（Alt+H の一覧）の 3 か所を更新する。
+- ログは `--debug` のときだけ（`internal/common.Write`）。ログの失敗でアプリ本体の操作を失敗させない。
+
+## はまりどころ
+
+- WezTerm (Windows) は起動時にレジストリのユーザー環境変数で自身の環境を上書きする。WezTerm 経由で yazi に渡す環境変数は
+  `YAZIPANE_*` の別名で渡し、`wezterm.lua` の `pane_env` で詰め替える（新しい変数を足すときは `internal/launch/launcher.go` の
+  `buildEnvironment` と `pane_env` の両方に足す）。
+- `wezterm.lua` の定期的な確認（1 画面 / 2 画面の検知、エディタを開いている間の自動 1 画面）について:
+  - タブバーを隠しているので `update-status` は定期的には呼ばれない。`update-status` の中から `wezterm.time.call_after` のタイマーを始めて回している（`gui-startup` の中で始めたタイマーは動かなかった）。
+  - 設定の Lua が作り直されるとタイマーも止まる。`automatically_reload_config = false` は、同じフォルダの `last-*.txt` などが cd のたびに書き換わって再読み込みが何度も起き、タイマーが止まるのを防ぐため。外さない。
+  - 状態は `wezterm.GLOBAL` に置き、中身を書き換えずに毎回新しい表を入れ直す。
+  - Windows の WezTerm は終了したプロセスを前面として報告し続けることがあるので、`wezterm.procinfo.get_info_for_pid` で生きているかも確かめる。yazi が一瞬だけ起動するもの（`file.exe`、`git.exe` など）は `BACKGROUND` に入れて数えない。
+  - `--debug` のときは `wezterm.log`（`task log` で見られる）に前面のプロセスの変化を書く。
+- プラグインから反対ペインへの送信は `main.lua` の `pub()` を使う（相手が未接続・終了済みでもエラーにしない）。`ps.pub_to` を直接呼ばない。
+- `init.lua` は yazi の内部フィールド（`Current` の `_area` / `_folder.window`）に依存している。読めない場合は yazi の既定の動作に戻す作りを保つ。
+- Shell の UI オブジェクト（右クリックメニュー / IDataObject）は 1 つのフォルダの中身にしか作れない（`interop.ParseShellItems`）。
+- yazi のテーマ `th` の各部（`th.which`、`th.pick` など）は Lua の table ではなく userdata のことがある。`type(...) == "table"` で判定せず、
+  `pcall` で項目を読み、読めなければ色なし（`ui.Style()`）にする（例: `yazipane-picker` の `theme()`）。
+- 描画（`ya.sync` の中や部品の `redraw`）で別のプラグインを `require` しない。yazi では失敗し、`yazipane-report` が一覧を出せずに
+  代わりの確認の画面になった（偽物の yazi を使うテストでは通ってしまう）。共通にしたい描画の関数は、各プラグインに同じものを置く。
+- 独自の一覧などの画面は、自前の色を決めずにテーマの対応する項目（選択の一覧なら `[pick]`、キー候補なら `[which]`）を使う。
+- `Shift+F10` の右クリックメニューをカーソル位置のファイルの上に出す仕組み:
+  - `wezterm.lua` が定期的な確認（`check`）のたびに、各ペインの画面上の位置（セルの大きさ・左上の余白込み）を
+    `%YAZIPANE_STATE_DIR%\pane-<left|right>.txt` に書き出す（変わったときだけ）。`internal/commands/shellmenu.go` の
+    `screenPointForCell` はこれを読むだけで、`wezterm cli` 等のプロセスは起動しない
+    （メニューのたびにプロセスが増える上、ソケットに繋がらないと `wezterm-mux-server` を裏で起動してしまうことがあり、調査の上でやめた）。
+  - ファイルが無い・壊れている・col/row がペインの大きさに合わない（ウィンドウのリサイズ直後等）ときは `ok=false` を返し、
+    呼び出し側（`ContextMenu`）はマウスの現在位置（今までどおりの動き）にフォールバックする。
+  - セル位置は `init.lua` が覚える `self._area.x` / `self._area.y` と、`cx.active.current.cursor` / `.offset`
+    （これは常に最新）を組み合わせて求めている（`yazipane.yazi/main.lua` の `get_hover_cell`）。
+    `self._area` はクリックのたびに加え、`Current:redraw` をフックして描画のたびにも覚え直す
+    （キーボードだけの操作でクリックが一度も無くても最新になるようにするため。`Current:redraw` が無い版では
+    クリック時のキャッシュのみにフォールバックする）。
+
+## コーディング方針
+
+- コメント、ユーザー向けのメッセージ、README は日本語。
+- テストは Go 標準の `testing`、関数名は日本語（例: `TestFiles_内容が同じなら書き換えない`）。
+- エラーは想定する種類だけを扱う。ユーザーにそのまま見せるエラーは `common.UserFacingError`（`common.Errorf` で作る）。
+- 挙動を変えたら README の該当箇所（ショートカット表、仕組み）も更新する。

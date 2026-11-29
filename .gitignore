@@ -1,0 +1,20 @@
+# ビルド成果物
+publish/
+
+# Taskfile の変更検知用キャッシュ
+.task/
+
+# Lua の静的チェック用に取得した型定義など（tools/lua-check.ps1）
+.cache/
+
+# アイコン生成時の確認用画像
+icon/preview.png
+
+# 手元の作業メモ（AGENTS.md から参照する。リポジトリには含めない）
+TODO.md
+
+# IDE
+.vs/
+.vscode/
+.idea/
+*.user

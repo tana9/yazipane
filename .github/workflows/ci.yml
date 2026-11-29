@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    # 外部の Action はタグの付け替えで中身が変わらないよう、コミットの SHA で固定する（コメントは対応するタグ）
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: leafo/gh-actions-lua@32909a2dea0a48c433aec79e7fcd31b4cd55800f # v13
+        with:
+          luaVersion: '5.4.8'
+      - name: Lua Language Server を用意
+        shell: pwsh
+        run: |
+          $version = '3.19.2'
+          # 版を変えるときはハッシュも変える（GitHub のリリースの digest と同じ値）
+          $sha256 = '4A3DC851B3B31E7B75A23F645D1BA4A2137579A55F5FA4EDBB17A3E2A6254044'
+          $dir = Join-Path $env:RUNNER_TEMP 'lua-language-server'
+          $zip = Join-Path $env:RUNNER_TEMP 'lua-language-server.zip'
+          Invoke-WebRequest "https://github.com/LuaLS/lua-language-server/releases/download/$version/lua-language-server-$version-win32-x64.zip" -OutFile $zip
+          $actual = (Get-FileHash $zip -Algorithm SHA256).Hash
+          if ($actual -ne $sha256) { throw "lua-language-server の zip のハッシュが一致しません: $actual" }
+          Expand-Archive $zip $dir
+          (Join-Path $dir 'bin') | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Go のテスト
+        run: go test ./...
+      - name: Lua のテスト
+        shell: pwsh
+        run: |
+          lua lua/plugin_test.lua assets/yazi/plugins/yazipane.yazi/main.lua
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          lua lua/wezterm_test.lua assets/wezterm.lua
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Go の書式
+        shell: pwsh
+        run: |
+          $files = gofmt -l .
+          if ($files) { Write-Host ($files -join "`n"); throw 'gofmt -l で書式の崩れが見つかりました（gofmt -w . で直してください）' }
+      - name: Go の静的チェック
+        run: go vet -unsafeptr=false ./...
+      - name: Lua の静的チェック
+        shell: pwsh
+        run: |
+          if (-not (Get-Command lua-language-server -ErrorAction SilentlyContinue)) { throw 'lua-language-server が見つかりません' }
+          ./tools/lua-check.ps1
+      - name: ビルド確認
+        run: go build -ldflags="-H=windowsgui -s -w" -o ${{ runner.temp }}/yazipane-publish/yazipane.exe .

@@ -1,0 +1,42 @@
+# editorconfig.org
+
+root = true
+
+[*]
+# 改行は LF（.gitattributes と同じ）
+end_of_line = lf
+insert_final_newline = true
+indent_style = space
+indent_size = 4
+trim_trailing_whitespace = true
+
+[*.{json,yaml,yml}]
+indent_size = 2
+
+[*.sh]
+end_of_line = lf
+[*.{cmd,bat}]
+end_of_line = crlf
+
+# Go は gofmt がタブで整形する（task lint / go vet で確認）
+[*.go]
+indent_style = tab
+indent_size = 4
+
+# yazi の設定とプラグイン（タブで字下げしている）
+[assets/yazi/**.{lua,toml}]
+indent_style = tab
+indent_size = 4
+
+# WezTerm の設定（空白 2 文字で字下げしている）
+[assets/wezterm.lua]
+indent_size = 2
+
+# Lua のテスト（main.lua に合わせてタブ）
+[lua/*.lua]
+indent_style = tab
+indent_size = 4
+
+# Markdown の行末の空白 2 つは改行の意味があるので消さない
+[*.md]
+trim_trailing_whitespace = false
