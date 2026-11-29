@@ -1,5 +1,5 @@
 # ビルド成果物
-publish/
+bin/
 
 # Taskfile の変更検知用キャッシュ
 .task/

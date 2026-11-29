@@ -7,7 +7,7 @@
 version: '3'
 
 vars:
-  EXE: publish/yazipane.exe
+  EXE: bin/yazipane.exe
 
 tasks:
   default:
@@ -17,7 +17,7 @@ tasks:
     silent: true
 
   build:
-    desc: ビルドして publish/yazipane.exe を作る（起動中は exe を上書きできないので restart を使う）
+    desc: ビルドして bin/yazipane.exe を作る（起動中は exe を上書きできないので restart を使う）
     sources:
       - '**/*.go'
       - 'assets/**/*'
@@ -121,6 +121,6 @@ tasks:
       - pwsh -NoProfile -File tools/make-versioninfo.ps1
 
   clean:
-    desc: ビルドで作られたファイル（publish）を消す
+    desc: ビルドで作られたファイル（bin）を消す
     cmds:
       - pwsh -NoProfile -File tools/clean.ps1

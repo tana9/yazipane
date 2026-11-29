@@ -6,7 +6,7 @@ yazipane のコードを変更するエージェント向けの注意点。プ�
 
 ## ビルド・テスト
 
-- 起動中の yazipane は WezTerm の終了まで exe をロックしているので、`task build` / `go build -o publish/yazipane.exe .` は失敗することがある。
+- 起動中の yazipane は WezTerm の終了まで exe をロックしているので、`task build` / `go build -o bin/yazipane.exe .` は失敗することがある。
   - 動作確認込みなら `task restart`（終了 → ビルド → 起動）。
   - ビルドが通るかだけ確かめるなら、別の出力先へ: `go build -o <一時フォルダ>/yazipane.exe .`。
 - 単体テストは `task test`（`tools/test.ps1`。Go の `testing` と、プラグインの Lua テストを実行する）。

@@ -11,10 +11,10 @@ WezTerm 上で [yazi](https://github.com/sxyazi/yazi) を左右 2 画面に並�
 
 ## ビルド
 
-[Go](https://go.dev/) 1.26 以降が必要（ビルド専用ツールチェーンのみで、Visual Studio Build Tools などは不要）。
+[Go](https://go.dev/) 1.27 以降が必要（ビルド専用ツールチェーンのみで、Visual Studio Build Tools などは不要）。
 
 ```powershell
-go build -ldflags="-H=windowsgui -s -w" -o publish/yazipane.exe .
+go build -ldflags="-H=windowsgui -s -w" -o bin/yazipane.exe .
 ```
 
 テストは `task test`。Go の単体テスト（`go test ./...`）に加えて、yazi のプラグインのテスト
@@ -58,7 +58,7 @@ go.mod
 
 yazipane.exe は WezTerm の終了まで待機するため、起動中は exe を上書きできない。ビルドし直すときは `task restart` を使う。
 
-`publish\yazipane.exe`（単一のネイティブ exe、約 3.7MB）ができる。ランタイムのインストールは不要。
+`bin\yazipane.exe`（単一のネイティブ exe、約 3.7MB）ができる。ランタイムのインストールは不要。
 右クリックのたびに起動されるため、起動の速いコンパイル言語にしている。
 
 ## 使い方

@@ -56,4 +56,4 @@ jobs:
           if (-not (Get-Command lua-language-server -ErrorAction SilentlyContinue)) { throw 'lua-language-server が見つかりません' }
           ./tools/lua-check.ps1
       - name: ビルド確認
-        run: go build -ldflags="-H=windowsgui -s -w" -o ${{ runner.temp }}/yazipane-publish/yazipane.exe .
+        run: go build -ldflags="-H=windowsgui -s -w" -o ${{ runner.temp }}/yazipane-bin/yazipane.exe .

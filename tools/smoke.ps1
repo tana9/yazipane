@@ -1,15 +1,15 @@
 # yazipane の連携機能のスモークテスト。
 # 一時フォルダで yazipane を起動し、ya emit-to で操作して、ファイル / ウィンドウタイトル / プラグインのログで結果を確かめる。
-#   task smoke（publish/yazipane.exe を最新にしてから実行する）
+#   task smoke（bin/yazipane.exe を最新にしてから実行する）
 # - yazipane の設定・状態・ログはテスト専用フォルダに生成し、最後に片付ける。yazi 本体のログは通常の保存先を使う。
 # - マウス / キー操作が必要なもの（右クリックメニュー、ドラッグ、Ctrl+Shift+Z のキー自体）は対象外。
 
-#   -Exe: 試す yazipane.exe（既定は publish/yazipane.exe。カバレッジを測るときは Debug のビルドを渡す: tools/coverage-smoke.ps1）
+#   -Exe: 試す yazipane.exe（既定は bin/yazipane.exe。カバレッジを測るときは Debug のビルドを渡す: tools/coverage-smoke.ps1）
 param([string]$Exe)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
-$exe = if ($Exe) { (Resolve-Path $Exe).Path } else { Join-Path $root 'publish/yazipane.exe' }
+$exe = if ($Exe) { (Resolve-Path $Exe).Path } else { Join-Path $root 'bin/yazipane.exe' }
 $testSession = [guid]::NewGuid().ToString('N')
 $state = Join-Path $env:LOCALAPPDATA "yazipane/smoke/$testSession"
 $oldTestSession = $env:YAZIPANE_TEST_SESSION

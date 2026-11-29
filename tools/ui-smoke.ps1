@@ -15,7 +15,7 @@ public static class YazipaneUiInput {
 '@
 
 $root = Split-Path $PSScriptRoot -Parent
-$exePath = if ($Exe) { (Resolve-Path -LiteralPath $Exe).Path } else { Join-Path $root 'publish/yazipane.exe' }
+$exePath = if ($Exe) { (Resolve-Path -LiteralPath $Exe).Path } else { Join-Path $root 'bin/yazipane.exe' }
 if (-not (Test-Path -LiteralPath $exePath)) { throw "$exePath がありません。先に task build を実行してください。" }
 $session = [guid]::NewGuid().ToString('N')
 $stateRoot = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'yazipane/smoke'))

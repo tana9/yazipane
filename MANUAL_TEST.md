@@ -10,7 +10,7 @@ Set-Content -LiteralPath (Join-Path $testDir 'left\copy.txt') -Value '左のコ�
 Set-Content -LiteralPath (Join-Path $testDir 'left\move.txt') -Value '左の移動元'
 Set-Content -LiteralPath (Join-Path $testDir 'left\same.txt') -Value '左の内容'
 Set-Content -LiteralPath (Join-Path $testDir 'right\same.txt') -Value '右の内容'
-Start-Process -FilePath (Resolve-Path 'publish\yazipane.exe') -ArgumentList "`"$testDir\left`"", "`"$testDir\right`""
+Start-Process -FilePath (Resolve-Path 'bin\yazipane.exe') -ArgumentList "`"$testDir\left`"", "`"$testDir\right`""
 Write-Host "確認用フォルダ: $testDir"
 ```
 
