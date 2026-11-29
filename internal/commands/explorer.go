@@ -29,29 +29,16 @@ func Register() error {
 	if err != nil {
 		return common.Errorf("exe の場所が分かりません。")
 	}
+	var done []string
 	for _, parent := range menuParents {
-		key, _, err := registry.CreateKey(registry.CURRENT_USER, parent+`\`+menuKey, registry.ALL_ACCESS)
-		if err != nil {
+		if err := registerMenuAt(parent, exe); err != nil {
+			// 途中までの登録を戻し、一部の場所だけ登録された半端な状態を残さない
+			for _, p := range done {
+				_ = deleteKeyTree(registry.CURRENT_USER, p+`\`+menuKey)
+			}
 			return err
 		}
-		err = key.SetStringValue("", menuLabel)
-		if err == nil {
-			err = key.SetStringValue("Icon", fmt.Sprintf("\"%s\",0", exe))
-		}
-		key.Close()
-		if err != nil {
-			return err
-		}
-
-		cmdKey, _, err := registry.CreateKey(registry.CURRENT_USER, parent+`\`+menuKey+`\command`, registry.ALL_ACCESS)
-		if err != nil {
-			return err
-		}
-		err = cmdKey.SetStringValue("", fmt.Sprintf("\"%s\" \"%%V\"", exe))
-		cmdKey.Close()
-		if err != nil {
-			return err
-		}
+		done = append(done, parent)
 	}
 	interop.ShowInfo(fmt.Sprintf(
 		"エクスプローラーの右クリックメニューに「%s」を追加しました。\n\n"+
@@ -59,6 +46,30 @@ func Register() error {
 			"登録した exe: %s\n（exe を移動したら、もう一度 --register を実行してください）",
 		menuLabel, exe))
 	return nil
+}
+
+// registerMenuAt は 1 つの登録先（parent）に yazipane のメニューを登録する。
+func registerMenuAt(parent, exe string) error {
+	key, _, err := registry.CreateKey(registry.CURRENT_USER, parent+`\`+menuKey, registry.ALL_ACCESS)
+	if err != nil {
+		return err
+	}
+	err = key.SetStringValue("", menuLabel)
+	if err == nil {
+		err = key.SetStringValue("Icon", fmt.Sprintf("\"%s\",0", exe))
+	}
+	key.Close()
+	if err != nil {
+		return err
+	}
+
+	cmdKey, _, err := registry.CreateKey(registry.CURRENT_USER, parent+`\`+menuKey+`\command`, registry.ALL_ACCESS)
+	if err != nil {
+		return err
+	}
+	err = cmdKey.SetStringValue("", fmt.Sprintf("\"%s\" \"%%V\"", exe))
+	cmdKey.Close()
+	return err
 }
 
 // Unregister は --unregister: Register で追加したメニューを消す。

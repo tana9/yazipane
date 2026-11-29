@@ -132,8 +132,12 @@ func TestFileOps_同じフォルダへの移動は対象が無い扱い(t *testi
 	f := newFileOpsFixture(t)
 	a := f.file("src/a.txt", "a")
 
-	if got := run(t, true, f.src, []string{a}, fileOpsQuiet).Code; got != opNothing {
-		t.Fatalf("code = %d, want opNothing", got)
+	result := run(t, true, f.src, []string{a}, fileOpsQuiet)
+	if result.Code != opNothing {
+		t.Fatalf("code = %d, want opNothing", result.Code)
+	}
+	if result.Skipped != 1 {
+		t.Fatalf("skipped = %d, want 1（既に反対側にある件数が消えないこと）", result.Skipped)
 	}
 }
 

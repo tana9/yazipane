@@ -308,6 +308,10 @@ func startAndWait(cmd *exec.Cmd, instances *Instances, id uint64, baseDir string
 
 	record, err := instances.Add(id, id+1, cmd.Process.Pid)
 	if err != nil {
+		// 記録できないまま起動したウィンドウを残すと、次回 --reuse でも見つけられない孤立プロセスになる
+		common.Write("instances.Add failed, killing the started WezTerm: " + err.Error())
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
 		return err
 	}
 	defer RemoveInstance(record)

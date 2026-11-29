@@ -6,6 +6,7 @@
 package interop
 
 import (
+	"runtime"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -68,11 +69,16 @@ func OleUninitialize() {
 	procOleUninitialize.Call()
 }
 
-// OleSession は OleInitialize を呼び、後始末（OleUninitialize）の関数を返す
-// （呼び出し側で defer OleSession()() のように使う）。
+// OleSession は、シェルの COM（IFileOperation 等）が要求する STA のスレッド親和性を満たすため
+// 呼び出し元のゴルーチンを今の OS スレッドに固定してから OleInitialize を呼ぶ。
+// 後始末（OleUninitialize とスレッドの固定解除）の関数を返す（呼び出し側で defer OleSession()() のように使う）。
 func OleSession() func() {
+	runtime.LockOSThread()
 	_ = OleInitialize()
-	return OleUninitialize
+	return func() {
+		OleUninitialize()
+		runtime.UnlockOSThread()
+	}
 }
 
 // SHParseDisplayName はパス文字列を PIDL に変換し、HRESULT を返す。

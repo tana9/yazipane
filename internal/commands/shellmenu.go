@@ -245,14 +245,16 @@ func buildMenu(items *interop.ShellItems, hwnd uintptr) (cm unsafe.Pointer, hmen
 // handleSelection は TrackPopupMenuEx が返した選択結果を処理する。
 // yazipane 独自の項目・yazi に任せる verb・実際のシェルコマンドの実行、の 3 通りに分かれる。
 func handleSelection(cm unsafe.Pointer, hwnd uintptr, cmd uint32, parentDir string, pt interop.POINT, previous uintptr) int {
+	// どの結果でも最後に前面ウィンドウ（WezTerm）を戻す。実際のシェルコマンドでプロパティ等のダイアログが
+	// 開いた場合は、それが閉じて waitForOwnWindows が戻ってから戻す（ダイアログ表示中に奪わないため）。
+	defer interop.SetForegroundWindow(previous)
+
 	if cmd == 0 {
-		interop.SetForegroundWindow(previous)
 		return 0
 	}
 
 	for _, item := range customMenuItems {
 		if item.ID == cmd {
-			interop.SetForegroundWindow(previous)
 			fmt.Fprint(os.Stdout, item.Action)
 			return 0
 		}
@@ -262,7 +264,6 @@ func handleSelection(cm unsafe.Pointer, hwnd uintptr, cmd uint32, parentDir stri
 		verb, _ := getVerb(cm, cmd-shellIDFirst)
 		// エクスプローラーの外では動かない項目は yazi 側で処理する
 		if yaziAction, ok := yaziHandledVerbs[strings.ToLower(verb)]; ok {
-			interop.SetForegroundWindow(previous)
 			fmt.Fprint(os.Stdout, yaziAction)
 			return 0
 		}

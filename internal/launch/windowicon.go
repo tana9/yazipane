@@ -198,11 +198,16 @@ func loadIcons(hwnd uintptr, dpi uint32) (big, small uintptr) {
 				var l, s uintptr
 				procExtractIconExW.Call(uintptr(unsafe.Pointer(exePtr)), 0, uintptr(unsafe.Pointer(&l)), uintptr(unsafe.Pointer(&s)), 1)
 				runtime.KeepAlive(exePtr)
+				// ExtractIconExW は常に両方のサイズを読み込むので、使わない方は自分で破棄する
 				if big == 0 {
 					big = l
+				} else {
+					destroyIconIfAny(l)
 				}
 				if small == 0 {
 					small = s
+				} else {
+					destroyIconIfAny(s)
 				}
 			}
 		}

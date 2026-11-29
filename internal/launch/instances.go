@@ -147,23 +147,29 @@ func isWezterm(pid int) bool {
 }
 
 // Reuse は起動中のウィンドウで左右のフォルダを開き直し、そのウィンドウを前面に出す。
-// left / right が空文字ならフォルダは変えない。ya が無い、または伝えられなければ false。
+// left / right が空文字ならフォルダは変えない。ya が無ければ false。
+// 左右どちらかの cd が失敗しても（結果とログは emitCd が個別に出す）、ウィンドウが見つかる限りはそれを
+// 前面に出して true を返す。ここで false にして呼び出し側に新しいウィンドウを起動させると、
+// 既にどちらかのペインだけ移動済みの状態と合わせて 2 つの食い違うウィンドウになってしまうため。
 func Reuse(entry InstanceEntry, ya, left, right string) bool {
-	if left != "" || right != "" {
-		if ya == "" {
-			return false
-		}
-		if (left != "" && !emitCd(ya, entry.LeftID, left)) || (right != "" && !emitCd(ya, entry.RightID, right)) {
-			return false
-		}
+	if (left != "" || right != "") && ya == "" {
+		return false
+	}
+	if left != "" {
+		emitCd(ya, entry.LeftID, left)
+	}
+	if right != "" {
+		emitCd(ya, entry.RightID, right)
 	}
 
-	if hwnd := mainWindowHandle(entry.WeztermPID); hwnd != 0 {
-		if isIconic(hwnd) {
-			showWindow(hwnd, swRestore)
-		}
-		interop.SetForegroundWindow(hwnd)
+	hwnd := mainWindowHandle(entry.WeztermPID)
+	if hwnd == 0 {
+		return false
 	}
+	if isIconic(hwnd) {
+		showWindow(hwnd, swRestore)
+	}
+	interop.SetForegroundWindow(hwnd)
 	return true
 }
 

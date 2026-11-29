@@ -92,7 +92,11 @@ func containsControl(s string) bool {
 func ListPairs(dir string) ([]Pair, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, nil
+		if os.IsNotExist(err) {
+			// 保存先のフォルダがまだ無い（一度も保存していない）のは正常
+			return nil, nil
+		}
+		return nil, err
 	}
 	var result []Pair
 	for _, e := range entries {

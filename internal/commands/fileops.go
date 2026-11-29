@@ -152,6 +152,11 @@ func Execute(move bool, dest string, paths []string, extraFlags uint32) OpResult
 		sources = rest
 	}
 	if len(sources) == 0 {
+		if move && len(sameDir) > 0 {
+			// 全件が反対側のフォルダに既にある（移動は対象にしない）。件数が分かるよう別のメッセージにする
+			writeErr(common.Errorf("%d 件は反対側に既にあるため、移動しません", len(sameDir)))
+			return OpResult{Code: opNothing, Skipped: len(sameDir), Errors: missing}
+		}
 		writeErr(common.Errorf("コピー / 移動できるファイルがありません"))
 		return OpResult{Code: opNothing, Errors: missing}
 	}
