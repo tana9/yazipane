@@ -980,6 +980,61 @@ test("Alt+P: 反対ペインから届いた切り替えは、1 画面のとき�
 	eq(table.concat(rt.mgr.ratio, ","), "0,3,0", "2 画面に戻ったらプレビュー列は隠れている")
 end)
 
+--- プレビュー列の状態を保存するための一時フォルダを作る
+local function temp_state_dir()
+	local dir = os.tmpname()
+	os.remove(dir)
+	assert(os.execute('mkdir "' .. dir .. '"'), "一時フォルダを作れない: " .. dir)
+	return dir
+end
+
+local function read_file(path)
+	local f = io.open(path, "r")
+	if not f then return nil end
+	local s = f:read("a")
+	f:close()
+	return s
+end
+
+local function remove_state_dir(dir)
+	os.remove(dir .. "\\preview.txt")
+	os.remove(dir)
+end
+
+test("Alt+P: 2 画面での切り替えを保存し、次回起動時に隠した状態を復元する", function()
+	local dir = temp_state_dir()
+	local env = { YAZIPANE_EXE = "yazipane.exe", YAZIPANE_PEER = "2", YAZIPANE_SIDE = "left", YAZIPANE_STATE_DIR = dir }
+	local ctx = load { env = env }
+	ctx.run("preview")
+	eq(read_file(dir .. "\\preview.txt"), "hidden", "隠したことを保存")
+
+	ctx = load { env = env }
+	eq(table.concat(rt.mgr.ratio, ","), "0,3,0", "起動時に隠れている")
+	ctx.run("preview")
+	eq(table.concat(rt.mgr.ratio, ","), "0,3,2", "表示すると元の幅に戻る")
+	eq(read_file(dir .. "\\preview.txt"), "shown", "表示したことを保存")
+
+	load { env = env }
+	eq(table.concat(rt.mgr.ratio, ","), "0,3,2", "表示した状態で起動する")
+	remove_state_dir(dir)
+end)
+
+test("Alt+P: 1 画面での切り替えは保存しない", function()
+	local dir = temp_state_dir()
+	local ctx = load { env = { YAZIPANE_NATIVE_RATIO = "1,3,4", YAZIPANE_PEER = "2", YAZIPANE_STATE_DIR = dir } }
+	ctx.run("layout-single")
+	ctx.run("preview")
+	eq(read_file(dir .. "\\preview.txt"), nil, "保存しない")
+	remove_state_dir(dir)
+end)
+
+test("Alt+P: 保存が無ければプレビュー列を表示して起動する", function()
+	local dir = temp_state_dir()
+	load { env = { YAZIPANE_PEER = "2", YAZIPANE_STATE_DIR = dir } }
+	eq(table.concat(rt.mgr.ratio, ","), "0,3,2")
+	remove_state_dir(dir)
+end)
+
 test("Alt+L: 1 画面用 / 2 画面用の列を切り替える", function()
 	local ctx = load { env = { YAZIPANE_NATIVE_RATIO = "1,3,4", YAZIPANE_PEER = "2" } }
 	ctx.run("layout-toggle")

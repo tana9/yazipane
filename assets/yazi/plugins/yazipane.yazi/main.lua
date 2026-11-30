@@ -456,12 +456,47 @@ local set_layout = ya.sync(function(state, mode)
 	ya.emit("app:resize", {})
 end)
 
+-- 2 画面のときのプレビュー列の表示 / 非表示を次回起動時に復元するためのファイル（左右で共通）。
+-- ウィンドウを閉じて終了しても残るよう、終了時ではなく切り替えのたびに書く。
+local function preview_file()
+	return STATE_DIR and (STATE_DIR .. "\\preview.txt")
+end
+
+local function save_preview(hide)
+	local path = preview_file()
+	local f = path and io.open(path, "w")
+	if f then
+		f:write(hide and "hidden" or "shown")
+		f:close()
+	end
+end
+
+--- 前回プレビュー列を隠して終了していれば、起動時の比率で隠す（setup から呼ぶ。2 画面の表示で起動する前提）
+local function restore_preview(state)
+	local path = preview_file()
+	local f = path and io.open(path, "r")
+	if not f then
+		return
+	end
+	local saved = f:read("l")
+	f:close()
+	if saved ~= "hidden" then
+		return
+	end
+	local r = rt.mgr.ratio
+	if r[3] ~= 0 then
+		state.preview_ratio = r[3]
+	end
+	rt.mgr.ratio = { r[1], r[2], 0 }
+end
+
 -- 自分のペインを切り替え、2 画面のときは反対ペインも同じ状態にそろえる
--- （1 画面のときは見えているペインだけの話なので、反対ペインには伝えない）
+-- （1 画面のときは見えているペインだけの話なので、反対ペインには伝えず、保存もしない）
 local toggle_preview = ya.sync(function(state)
 	local hide = apply_preview(state, nil)
 	if state.layout ~= "single" then
 		pub("yazipane-preview", hide)
+		pcall(save_preview, hide)
 	end
 end)
 
@@ -953,6 +988,7 @@ function M:setup()
 	state.free_requested = {}
 	local ya_path = os.getenv("YAZIPANE_YA")
 	state.focused = SIDE == "left" and ya_path ~= nil and ya_path ~= ""
+	pcall(restore_preview, state)
 
 	-- フォーカスの目印と空き容量は、それぞれ独立して登録する
 	pcall(function()
