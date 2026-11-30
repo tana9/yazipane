@@ -4,7 +4,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"golang.org/x/sys/windows"
 )
 
 func TestInstances_記録を読み戻せる(t *testing.T) {
@@ -57,6 +60,34 @@ func TestReuse_移動失敗後もウィンドウを前面に出す(t *testing.T)
 	}
 }
 
+func TestReuse_フォルダの指定が無ければ前面に出すだけ(t *testing.T) {
+	var calls []string
+	emit := func(string, uint64, string) bool { calls = append(calls, "cd"); return true }
+	find := func(int) uintptr { return 5 }
+	iconic := func(uintptr) bool { return false }
+	restore := func(uintptr) { calls = append(calls, "restore") }
+	focus := func(uintptr) { calls = append(calls, "focus") }
+	// ya が無くてもフォルダを変えないなら前面に出せる
+	if !reuse(InstanceEntry{}, "", "", "", emit, find, iconic, restore, focus) {
+		t.Fatal("再利用できない")
+	}
+	if got := fmt.Sprint(calls); got != "[focus]" {
+		t.Fatal(got)
+	}
+}
+
+func TestReuse_ウィンドウが見つからなければ新しく起動させる(t *testing.T) {
+	emit := func(string, uint64, string) bool { return true }
+	find := func(int) uintptr { return 0 }
+	focused := false
+	if reuse(InstanceEntry{}, "ya", "left", "", emit, find, func(uintptr) bool { return false }, func(uintptr) {}, func(uintptr) { focused = true }) {
+		t.Fatal("見つからないのに再利用した")
+	}
+	if focused {
+		t.Fatal("前面に出そうとした")
+	}
+}
+
 func TestInstances_一時ファイルは記録として読まない(t *testing.T) {
 	tmp := t.TempDir()
 	dir := filepath.Join(tmp, "instances")
@@ -87,6 +118,17 @@ func TestInstances_壊れた記録は読まない(t *testing.T) {
 	}
 	if _, ok := ParseInstance(file); ok {
 		t.Error("ok であるべきではない")
+	}
+}
+
+func TestInstances_改行がCRLFの記録も読む(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "1.txt")
+	if err := os.WriteFile(file, []byte("10\r\n11\r\n12\r\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	entry, ok := ParseInstance(file)
+	if !ok || entry != (InstanceEntry{file, 10, 11, 12}) {
+		t.Fatalf("got %+v, ok=%v", entry, ok)
 	}
 }
 
@@ -129,7 +171,33 @@ func TestInstances_記録のフォルダが無ければ空(t *testing.T) {
 	}
 }
 
-func TestRemoveInstance_無いファイルでも例外を外に出さない(t *testing.T) {
+func TestRemoveInstance_無いファイルでもpanicしない(t *testing.T) {
 	tmp := t.TempDir()
 	RemoveInstance(filepath.Join(tmp, "missing.txt"))
+}
+
+func TestProcessImagePath_自分の実行ファイルのパスを読める(t *testing.T) {
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(os.Getpid()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(h)
+	got, ok := processImagePath(h)
+	exe, _ := os.Executable()
+	if !ok || !strings.EqualFold(filepath.Clean(got), filepath.Clean(exe)) {
+		t.Fatalf("got %q ok=%v, want %q", got, ok, exe)
+	}
+}
+
+func TestIsWeztermImage_名前だけで判定する(t *testing.T) {
+	cases := map[string]bool{
+		`C:\Program Files\WezTerm\wezterm-gui.exe`:                true,
+		`D:\` + strings.Repeat(`長いフォルダ\`, 60) + `WEZTERM-GUI.EXE`: true,
+		`C:\Program Files\WezTerm\wezterm.exe`:                    false,
+	}
+	for path, want := range cases {
+		if got := isWeztermImage(path); got != want {
+			t.Errorf("%s: got %v", path, got)
+		}
+	}
 }

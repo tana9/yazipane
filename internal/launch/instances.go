@@ -156,12 +156,32 @@ func isWezterm(pid int) bool {
 		return false
 	}
 
-	buf := make([]uint16, windows.MAX_PATH)
-	size := uint32(len(buf))
-	if err := windows.QueryFullProcessImageName(h, 0, &buf[0], &size); err != nil {
-		return false
+	path, ok := processImagePath(h)
+	if !ok {
+		// 動いているのに名前を確かめられない場合は、記録を消さないよう生きているものとして扱う
+		return true
 	}
-	name := filepath.Base(windows.UTF16ToString(buf[:size]))
+	return isWeztermImage(path)
+}
+
+// processImagePath はプロセスの実行ファイルのフルパス。MAX_PATH を超えるパスでも読めるよう、
+// Windows の長いパスの上限（32767 文字）までバッファを広げて試す。
+func processImagePath(h windows.Handle) (string, bool) {
+	for n := uint32(windows.MAX_PATH); ; n *= 4 {
+		buf := make([]uint16, n)
+		size := n
+		err := windows.QueryFullProcessImageName(h, 0, &buf[0], &size)
+		if err == nil {
+			return windows.UTF16ToString(buf[:size]), true
+		}
+		if err != windows.ERROR_INSUFFICIENT_BUFFER || n >= 32768 {
+			return "", false
+		}
+	}
+}
+
+func isWeztermImage(path string) bool {
+	name := filepath.Base(path)
 	name = strings.TrimSuffix(name, filepath.Ext(name))
 	return strings.EqualFold(name, "wezterm-gui")
 }

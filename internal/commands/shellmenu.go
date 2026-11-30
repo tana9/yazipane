@@ -215,7 +215,9 @@ func buildMenu(items *interop.ShellItems, hwnd uintptr) (cm unsafe.Pointer, hmen
 
 	hmenu, _, _ = procCreatePopupMenu.Call()
 	cleanup = func() {
-		procDestroyMenu.Call(hmenu)
+		if hmenu != 0 {
+			procDestroyMenu.Call(hmenu)
+		}
 		interop.MenuMessageHandler = nil
 		if menuCm3 != nil {
 			interop.Release(menuCm3)
@@ -226,6 +228,10 @@ func buildMenu(items *interop.ShellItems, hwnd uintptr) (cm unsafe.Pointer, hmen
 			menuCm2 = nil
 		}
 		interop.Release(cm)
+	}
+	if hmenu == 0 {
+		cleanup()
+		return nil, 0, nil, common.Errorf("メニューを作成できません")
 	}
 
 	for _, item := range customMenuItems {

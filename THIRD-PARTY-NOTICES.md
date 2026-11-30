@@ -38,10 +38,11 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
-## golang.org/x/sys
+## golang.org/x/sys / Go の標準ライブラリとランタイム
 
 - https://cs.opensource.google/go/x/sys
-- License: BSD-3-Clause
+- https://go.dev/LICENSE（exe に組み込まれる Go の標準ライブラリとランタイム）
+- License: BSD-3-Clause（どちらも下の同じライセンス本文）
 
 ```
 Copyright 2009 The Go Authors.

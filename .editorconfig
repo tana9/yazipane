@@ -13,10 +13,10 @@ trim_trailing_whitespace = true
 [*.{json,yaml,yml}]
 indent_size = 2
 
-[*.sh]
-end_of_line = lf
-[*.{cmd,bat}]
-end_of_line = crlf
+# goversioninfo の例に合わせてタブで字下げしている
+[versioninfo.json]
+indent_style = tab
+indent_size = 4
 
 # Go は gofmt がタブで整形する（task lint / go vet で確認）
 [*.go]

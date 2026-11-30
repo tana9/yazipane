@@ -39,7 +39,7 @@ func TestRead_埋め込んだファイルを読める(t *testing.T) {
 	}
 }
 
-func TestRead_埋め込まれていない名前は例外(t *testing.T) {
+func TestRead_埋め込まれていない名前はエラー(t *testing.T) {
 	fsys, _ := fakeAssets(t)
 	if _, err := Read(fsys, "assets/missing.lua"); err == nil {
 		t.Error("expected error")

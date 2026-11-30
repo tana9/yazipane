@@ -10,6 +10,43 @@ import (
 	"testing"
 )
 
+func TestTrimLeadingDashes_先頭のハイフンだけを除く(t *testing.T) {
+	for in, want := range map[string]string{"--drag": "drag", "-x": "x", "a-b": "a-b", "---": "", "": ""} {
+		if got := trimLeadingDashes(in); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestRunPluginCommand_想定外のpanicは失敗の終了コードにする(t *testing.T) {
+	// panic の内容は stderr に書かれる（yazi 側の通知に使われる）。ここでは終了コードだけを確かめる
+	code := runPluginCommand("--test", func([]string) int { panic("テスト用の panic") }, nil)
+	if code != 1 {
+		t.Fatalf("code = %d", code)
+	}
+	if code := runPluginCommand("--test", func(args []string) int { return len(args) + 2 }, []string{"a"}); code != 3 {
+		t.Fatalf("code = %d", code)
+	}
+}
+
+func Testサブコマンド_使い方の誤りはエラーにする(t *testing.T) {
+	for _, name := range []string{"--transfer", "--paste", "--pairs"} {
+		if _, ok := pluginCommands[name]; !ok {
+			t.Fatalf("%s が pluginCommands に無い", name)
+		}
+	}
+	// 引数が足りない場合は処理を始めずに 1 を返す（ダイアログやファイル操作を伴わない）
+	if code := runPluginCommand("--transfer", pluginCommands["--transfer"], []string{"copy"}); code != 1 {
+		t.Errorf("transfer: %d", code)
+	}
+	if code := runPluginCommand("--transfer", pluginCommands["--transfer"], []string{"delete", "a", "b"}); code != 1 {
+		t.Errorf("transfer の種類: %d", code)
+	}
+	if code := runPluginCommand("--paste", pluginCommands["--paste"], nil); code != 1 {
+		t.Errorf("paste: %d", code)
+	}
+}
+
 func Testサブコマンド_exeの入出力(t *testing.T) {
 	tmp := t.TempDir()
 	exe := filepath.Join(tmp, "yazipane.exe")

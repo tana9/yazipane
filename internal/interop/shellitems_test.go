@@ -84,14 +84,14 @@ func TestShellItems_フォルダも項目にできる(t *testing.T) {
 	}
 }
 
-func TestShellItems_解決できないパスは例外(t *testing.T) {
+func TestShellItems_解決できないパスはエラー(t *testing.T) {
 	tmp := t.TempDir()
 	if _, err := parse(filepath.Join(tmp, "dir", "missing.txt")); err == nil {
 		t.Error("expected error")
 	}
 }
 
-func TestShellItems_パスが無ければ例外(t *testing.T) {
+func TestShellItems_パスが無ければエラー(t *testing.T) {
 	if _, err := parse(); err == nil {
 		t.Error("expected error")
 	}

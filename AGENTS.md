@@ -14,6 +14,9 @@ yazipane のコードを変更するエージェント向けの注意点。プ�
   - 環境変数・PATH・ホームフォルダを読む処理は、それらを引数で受け取る形（`FindExe(name, path string)` など）を作ってテストする。
   - 一時フォルダは `t.TempDir()`、シェルの COM（IFileOperation など）は `internal/testutil.StaRun` で STA 相当のゴルーチンから使う。
   - クリップボードや環境変数など、プロセス全体で共有されるものはテストで書き換えない（`go test` も並列に動く）。
+    環境変数を読む処理は、`buildEnvironment(base, ...)` のように元の値を引数で受け取る形にする。
+  - `internal/commands` のテストでは、サブコマンドが stderr に書くエラーを `TestMain`（`folderpairs_test.go`）で捨てている。
+    エラーの文言を確かめるときは `errOut` を差し替える。
   - テストしたい非公開の関数は、テストファイルを対象と同じパッケージに置けば直接呼べる（Go の標準の仕組み。`InternalsVisibleTo` 相当の設定は不要）。
   - カバレッジは `task coverage`（単体テストだけ）と `task coverage-all`（スモークテストも。`tools/coverage.ps1 -Smoke`）。
     スモークテストは `-cover` 付きでビルドした exe を `GOCOVERDIR` 付きで実行して測る。`GOCOVERDIR` は子プロセス

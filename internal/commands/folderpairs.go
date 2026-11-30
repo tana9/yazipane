@@ -5,14 +5,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 	"unicode"
-
-	"golang.org/x/sys/windows"
 
 	"github.com/tana9/yazipane/internal/common"
 )
@@ -76,8 +75,12 @@ func sortRecentPairs(dir string, pairs []Pair) {
 		if err != nil {
 			continue
 		}
-		if info, err := os.Stat(filepath.Join(dir, "recent", key)); err == nil {
-			times[pair.Name] = info.ModTime()
+		// まだ移していない旧版のファイルの履歴も見る
+		for _, k := range []string{key, hashPairName(pair.Name)} {
+			if info, err := os.Stat(filepath.Join(dir, "recent", k)); err == nil {
+				times[pair.Name] = info.ModTime()
+				break
+			}
 		}
 	}
 	slices.SortStableFunc(pairs, func(a, b Pair) int {
@@ -87,23 +90,36 @@ func sortRecentPairs(dir string, pairs []Pair) {
 
 // MarkPairUsed は組の内容を変えずに、復元を指示した時刻を記録する。
 func MarkPairUsed(dir, name string) error {
-	key, err := pairKey(name)
-	if err != nil {
+	if _, err := pairKey(name); err != nil {
 		return err
 	}
-	if !fileExists(filepath.Join(dir, key)) {
-		return common.Errorf("保存された組が見つかりません")
-	}
-	recent := filepath.Join(dir, "recent")
-	if err := os.MkdirAll(recent, 0o777); err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(recent, key), nil, 0o666)
+	return withPairsLock(func() error {
+		key, err := pairFile(dir, name)
+		if err != nil {
+			return err
+		}
+		if !fileExists(filepath.Join(dir, key)) {
+			return common.Errorf("保存された組が見つかりません")
+		}
+		recent := filepath.Join(dir, "recent")
+		if err := os.MkdirAll(recent, 0o777); err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(recent, key), nil, 0o666)
+	})
 }
+
+// withPairsLock は保存先を書き換える操作を、ほかの yazipane のプロセスと排他して行う。
+func withPairsLock(fn func() error) error {
+	return common.WithNamedMutex(`Local\yazipane-pairs`, 10*time.Second, common.Errorf("保存を待ちきれませんでした"), fn)
+}
+
+// errOut はエラーの書き先。テストでは出力が test の結果に混ざらないよう差し替える。
+var errOut io.Writer = os.Stderr
 
 // writeErr はエラーを標準エラー出力に書く（改行なし。yazi 側が stderr をそのまま通知に使う）。
 func writeErr(err error) {
-	fmt.Fprint(os.Stderr, err.Error())
+	fmt.Fprint(errOut, err.Error())
 }
 
 // writeCommandErr はエラーを書いて 1 を返す（サブコマンドの一般的な異常終了コード）。
@@ -113,12 +129,42 @@ func writeCommandErr(err error) int {
 	return 1
 }
 
+// pairKey は組を保存するファイル名。一覧の並び順や絞り込みと同じく、名前の大文字・小文字は区別しない
+// （"Work" で保存すると "work" の組を上書きする）。
 func pairKey(name string) (string, error) {
 	if strings.TrimSpace(name) == "" || len([]rune(name)) > 80 || containsControl(name) {
 		return "", common.Errorf("名前は 1〜80 文字で入力してください")
 	}
+	return hashPairName(strings.ToLower(name)), nil
+}
+
+// hashPairName は名前からファイル名を作る。旧版は名前をそのまま（大文字・小文字を区別して）渡していた。
+func hashPairName(name string) string {
 	sum := sha256.Sum256([]byte(name))
-	return strings.ToUpper(hex.EncodeToString(sum[:])) + ".txt", nil
+	return strings.ToUpper(hex.EncodeToString(sum[:])) + ".txt"
+}
+
+// pairFile は name の組のファイル名を返す（withPairsLock の中で呼ぶ）。旧版が大文字・小文字を区別して
+// 保存したファイルがあれば、今のファイル名へ移してから返す。今のファイル名の組も既にある
+// （旧版で大文字・小文字だけが違う組を別に保存していた）場合は、名前が完全に一致する旧版のファイルをそのまま使う。
+func pairFile(dir, name string) (string, error) {
+	key, err := pairKey(name)
+	if err != nil {
+		return "", err
+	}
+	legacy := hashPairName(name)
+	if legacy == key || !fileExists(filepath.Join(dir, legacy)) {
+		return key, nil
+	}
+	if fileExists(filepath.Join(dir, key)) {
+		return legacy, nil
+	}
+	if err := os.Rename(filepath.Join(dir, legacy), filepath.Join(dir, key)); err != nil {
+		return legacy, nil
+	}
+	// 履歴も移す（失敗しても組そのものは使える）
+	_ = os.Rename(filepath.Join(dir, "recent", legacy), filepath.Join(dir, "recent", key))
+	return key, nil
 }
 
 func containsControl(s string) bool {
@@ -167,8 +213,7 @@ func ListPairs(dir string) ([]Pair, error) {
 
 // SavePair は名前・左右フォルダを保存する（上限・排他制御付き）。
 func SavePair(dir, name, left, right string) error {
-	key, err := pairKey(name)
-	if err != nil {
+	if _, err := pairKey(name); err != nil {
 		return err
 	}
 	if !isDir(left) || !isDir(right) {
@@ -181,59 +226,52 @@ func SavePair(dir, name, left, right string) error {
 		return err
 	}
 
-	namePtr, err := windows.UTF16PtrFromString(`Local\yazipane-pairs`)
-	if err != nil {
-		return err
-	}
-	h, err := windows.CreateMutex(nil, false, namePtr)
-	if err != nil {
-		return err
-	}
-	defer windows.CloseHandle(h)
-
-	const waitAbandoned = 0x80
-	ret, waitErr := windows.WaitForSingleObject(h, 10000)
-	owned := waitErr == nil && (ret == 0 || ret == waitAbandoned)
-	if !owned {
-		return common.Errorf("保存を待ちきれませんでした")
-	}
-	defer windows.ReleaseMutex(h)
-
-	path := filepath.Join(dir, key)
-	if !fileExists(path) {
-		existing, err := ListPairs(dir)
+	return withPairsLock(func() error {
+		key, err := pairFile(dir, name)
 		if err != nil {
 			return err
 		}
-		if len(existing) >= MaxPairs {
-			return common.Errorf("保存できる組は %d 件までです", MaxPairs)
+		path := filepath.Join(dir, key)
+		if !fileExists(path) {
+			existing, err := ListPairs(dir)
+			if err != nil {
+				return err
+			}
+			if len(existing) >= MaxPairs {
+				return common.Errorf("保存できる組は %d 件までです", MaxPairs)
+			}
 		}
-	}
-	tmp := filepath.Join(dir, randomHex()+".tmp")
-	content := strings.Join([]string{name, left, right}, "\n") + "\n"
-	if err := os.WriteFile(tmp, []byte(content), 0o666); err != nil {
-		return err
-	}
-	defer os.Remove(tmp)
-	return os.Rename(tmp, path)
+		tmp := filepath.Join(dir, randomHex()+".tmp")
+		content := strings.Join([]string{name, left, right}, "\n") + "\n"
+		if err := os.WriteFile(tmp, []byte(content), 0o666); err != nil {
+			return err
+		}
+		defer os.Remove(tmp)
+		return os.Rename(tmp, path)
+	})
 }
 
 // DeletePair は保存された組を削除する。
 func DeletePair(dir, name string) error {
-	key, err := pairKey(name)
-	if err != nil {
+	if _, err := pairKey(name); err != nil {
 		return err
 	}
-	path := filepath.Join(dir, key)
-	if !fileExists(path) {
-		return common.Errorf("保存された組が見つかりません")
-	}
-	if err := os.Remove(path); err != nil {
-		return err
-	}
-	// 履歴の削除に失敗しても、組の削除自体は成功している。
-	_ = os.Remove(filepath.Join(dir, "recent", key))
-	return nil
+	return withPairsLock(func() error {
+		key, err := pairFile(dir, name)
+		if err != nil {
+			return err
+		}
+		path := filepath.Join(dir, key)
+		if !fileExists(path) {
+			return common.Errorf("保存された組が見つかりません")
+		}
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+		// 履歴の削除に失敗しても、組の削除自体は成功している。
+		_ = os.Remove(filepath.Join(dir, "recent", key))
+		return nil
+	})
 }
 
 func isDir(path string) bool {

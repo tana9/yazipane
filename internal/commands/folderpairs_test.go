@@ -1,12 +1,35 @@
 package commands
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/tana9/yazipane/internal/common"
 )
+
+// TestMain はこのパッケージのテスト全体で、サブコマンドがユーザー向けに書くエラーを捨てる
+// （失敗するはずの操作を確かめるテストの出力が、テストの結果に混ざらないように）。
+func TestMain(m *testing.M) {
+	errOut = io.Discard
+	os.Exit(m.Run())
+}
+
+func TestWriteErr_メッセージだけを改行なしで書く(t *testing.T) {
+	var out strings.Builder
+	errOut = &out
+	defer func() { errOut = io.Discard }()
+	if code := writeCommandErr(common.Errorf("失敗しました")); code != 1 {
+		t.Fatalf("code = %d", code)
+	}
+	if out.String() != "失敗しました" {
+		t.Fatalf("got %q", out.String())
+	}
+}
 
 func TestFolderPairs_復元履歴を記録し最近使った順に並べる(t *testing.T) {
 	tmp := t.TempDir()
@@ -113,6 +136,87 @@ func TestFolderPairs_名前をファイルパスとして扱わない(t *testing
 	}
 	if _, err := os.Stat(filepath.Join(tmp, "外側")); err == nil {
 		t.Fatal("should not create file outside")
+	}
+}
+
+func TestFolderPairs_名前の大文字小文字を区別しない(t *testing.T) {
+	tmp := t.TempDir()
+	left := mkTestDir(t, tmp, "left")
+	right := mkTestDir(t, tmp, "right")
+	dir := filepath.Join(tmp, "pairs")
+
+	if err := SavePair(dir, "work", left, right); err != nil {
+		t.Fatal(err)
+	}
+	if err := SavePair(dir, "Work", right, left); err != nil {
+		t.Fatal(err)
+	}
+	pairs, err := ListPairs(dir)
+	if err != nil || len(pairs) != 1 || pairs[0] != (Pair{"Work", right, left}) {
+		t.Fatalf("got %v, err %v", pairs, err)
+	}
+	if err := MarkPairUsed(dir, "WORK"); err != nil {
+		t.Fatal(err)
+	}
+	if err := DeletePair(dir, "wOrK"); err != nil {
+		t.Fatal(err)
+	}
+	if pairs, err := ListPairs(dir); err != nil || len(pairs) != 0 {
+		t.Fatalf("got %v, err %v", pairs, err)
+	}
+}
+
+// writeLegacyPair は旧版（大文字・小文字を区別したファイル名）の形で組を書く。
+func writeLegacyPair(t *testing.T, dir, name, left, right string) string {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(dir, "recent"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	key := hashPairName(name)
+	if err := os.WriteFile(filepath.Join(dir, key), []byte(name+"\n"+left+"\n"+right+"\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+func TestFolderPairs_旧版のファイルを移して使う(t *testing.T) {
+	tmp := t.TempDir()
+	dir := filepath.Join(tmp, "pairs")
+	legacy := writeLegacyPair(t, dir, "Work", tmp, tmp)
+	if err := os.WriteFile(filepath.Join(dir, "recent", legacy), nil, 0o666); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := MarkPairUsed(dir, "Work"); err != nil {
+		t.Fatal(err)
+	}
+	key, _ := pairKey("Work")
+	for _, p := range []string{filepath.Join(dir, key), filepath.Join(dir, "recent", key)} {
+		if !fileExists(p) {
+			t.Fatalf("移されていない: %s", p)
+		}
+	}
+	if fileExists(filepath.Join(dir, legacy)) {
+		t.Fatal("旧版のファイルが残った")
+	}
+	if err := DeletePair(dir, "work"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFolderPairs_大文字小文字だけ違う旧版の組は名前が一致する方を使う(t *testing.T) {
+	tmp := t.TempDir()
+	dir := filepath.Join(tmp, "pairs")
+	writeLegacyPair(t, dir, "work", tmp, tmp)
+	other := mkTestDir(t, tmp, "other")
+	writeLegacyPair(t, dir, "Work", other, other)
+
+	if err := DeletePair(dir, "Work"); err != nil {
+		t.Fatal(err)
+	}
+	pairs, err := ListPairs(dir)
+	if err != nil || len(pairs) != 1 || pairs[0] != (Pair{"work", tmp, tmp}) {
+		t.Fatalf("got %v, err %v", pairs, err)
 	}
 }
 

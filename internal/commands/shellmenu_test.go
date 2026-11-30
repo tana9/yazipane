@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"strings"
 	"testing"
 	"unsafe"
 
@@ -15,6 +16,35 @@ func TestContextMenu_構造体のポインタ配置(t *testing.T) {
 	}
 	if got := unsafe.Offsetof(info.lpDirectoryW); got != want {
 		t.Fatalf("ディレクトリのオフセット: %d", got)
+	}
+}
+
+func TestParseAtArg_先頭のセル位置を読み残りをパスにする(t *testing.T) {
+	for _, c := range []struct {
+		args     []string
+		col, row int
+		haveAt   bool
+		paths    string
+	}{
+		{[]string{"--at", "3", "7", `C:\a`, `C:\b`}, 3, 7, true, `C:\a|C:\b`},
+		{[]string{`C:\a`}, 0, 0, false, `C:\a`},
+		// 数字でなければ位置は使わず、マウスの位置に出す（パスとしても扱わない）
+		{[]string{"--at", "x", "7", `C:\a`}, 0, 0, false, `C:\a`},
+		// 値が足りなければ --at もパスとして扱う（存在しないパスとしてエラーになる）
+		{[]string{"--at", "3"}, 0, 0, false, "--at|3"},
+	} {
+		col, row, haveAt, paths := parseAtArg(c.args)
+		if col != c.col || row != c.row || haveAt != c.haveAt || strings.Join(paths, "|") != c.paths {
+			t.Errorf("%q: got %d %d %v %q", c.args, col, row, haveAt, paths)
+		}
+	}
+}
+
+func TestHandleMenuMessage_サブメニュー用のインターフェースが無ければ素通りする(t *testing.T) {
+	for _, msg := range []uintptr{wmInitMenuPopup, wmDrawItem, wmMeasureItem, wmMenuChar, wmNull} {
+		if _, handled := handleMenuMessage(msg, 0, 0); handled {
+			t.Errorf("0x%X を処理した", msg)
+		}
 	}
 }
 

@@ -281,6 +281,27 @@ func TestNativeRatio_読めなければyaziの既定値(t *testing.T) {
 
 func strPtr(s string) *string { return &s }
 
+func TestTomlToInt64_整数と範囲内の小数だけを数にする(t *testing.T) {
+	for _, c := range []struct {
+		v    any
+		want int64
+		ok   bool
+	}{
+		{int64(3), 3, true},
+		{7, 7, true},
+		{4.0, 4, true},
+		{1e30, 0, false},
+		{-1e30, 0, false},
+		{"3", 0, false},
+		{nil, 0, false},
+	} {
+		got, ok := tomlToInt64(c.v)
+		if got != c.want || ok != c.ok {
+			t.Errorf("%v: got %d %v", c.v, got, ok)
+		}
+	}
+}
+
 // fakeAssets は assets/yazi/... の埋め込みファイルを模した一時フォルダを os.DirFS で返す。
 func fakeAssets(t *testing.T) fs.FS {
 	t.Helper()

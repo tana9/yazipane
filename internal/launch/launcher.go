@@ -13,8 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/sys/windows"
-
 	"github.com/tana9/yazipane/internal/common"
 )
 
@@ -107,7 +105,7 @@ func Run(rawArgs []string, assets fs.FS, version string) error {
 	if session := os.Getenv("YAZIPANE_UI_TEST_SESSION"); isGUIDN(session) {
 		cmd.Args = append(cmd.Args, "--class", "yazipane-test-"+strings.ToLower(session))
 	}
-	cmd.Env = buildEnvironment(envVars{
+	cmd.Env = buildEnvironment(os.Environ(), envVars{
 		BaseDir: baseDir, YaziDir: yaziDir, UserYazi: userYazi, Yazi: yazi, Exe: exe,
 		Left: left, Right: right, ID: id, Warnings: warnings, RestoreWindow: hasRestore, LogDir: logDir,
 	})
@@ -183,34 +181,23 @@ func tryReuse(instances *Instances, dirs []string) (bool, error) {
 // generateConfig は WezTerm / yazi の設定を書き出す。普段の設定の問題（読めない TOML など）は警告として返す。
 // 複数の yazipane を同時に起動したときに設定ファイルを同時に書き換えないよう、生成中は排他する。
 func generateConfig(baseDir, yaziDir, userYazi string, assets fs.FS) ([]string, error) {
-	namePtr, err := windows.UTF16PtrFromString(`Local\yazipane-config`)
-	if err != nil {
-		return nil, err
-	}
-	h, err := windows.CreateMutex(nil, false, namePtr)
-	if err != nil {
-		return nil, err
-	}
-	defer windows.CloseHandle(h)
-
-	const waitAbandoned = 0x80
-	ret, waitErr := windows.WaitForSingleObject(h, 10000)
-	owned := waitErr == nil && (ret == 0 || ret == waitAbandoned)
-	if !owned {
-		return nil, common.Errorf("設定の生成を待ちきれませんでした。別の yazipane の起動が終わってから再試行してください。")
-	}
-	defer windows.ReleaseMutex(h)
-
-	weztermLua, err := common.Read(assets, "assets/wezterm.lua")
-	if err != nil {
-		return nil, err
-	}
 	var warnings []string
-	if err := Build(yaziDir, userYazi, assets, &warnings); err != nil {
-		return nil, common.Errorf("設定の生成に失敗しました:\n%s", err.Error())
-	}
-	if err := common.WriteIfChanged(filepath.Join(baseDir, "wezterm.lua"), weztermLua); err != nil {
-		return nil, common.Errorf("設定の生成に失敗しました:\n%s", err.Error())
+	timeoutErr := common.Errorf("設定の生成を待ちきれませんでした。別の yazipane の起動が終わってから再試行してください。")
+	err := common.WithNamedMutex(`Local\yazipane-config`, 10*time.Second, timeoutErr, func() error {
+		weztermLua, err := common.Read(assets, "assets/wezterm.lua")
+		if err != nil {
+			return err
+		}
+		if err := Build(yaziDir, userYazi, assets, &warnings); err != nil {
+			return common.Errorf("設定の生成に失敗しました:\n%s", err.Error())
+		}
+		if err := common.WriteIfChanged(filepath.Join(baseDir, "wezterm.lua"), weztermLua); err != nil {
+			return common.Errorf("設定の生成に失敗しました:\n%s", err.Error())
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	for _, w := range warnings {
 		common.Write("warning: " + w)
@@ -228,9 +215,8 @@ type envVars struct {
 }
 
 // buildEnvironment は WezTerm（とその中の yazi）に渡す環境変数。wezterm.lua の pane_env が yazi へ渡し直す。
-// 新しい変数を足すときは pane_env にも足す。
-func buildEnvironment(e envVars) []string {
-	base := os.Environ()
+// 新しい変数を足すときは pane_env にも足す。base は引き継ぐ環境変数（通常は os.Environ()）。
+func buildEnvironment(base []string, e envVars) []string {
 	env := make([]string, 0, len(base)+16)
 	for _, kv := range base {
 		if strings.HasPrefix(kv, "YAZIPANE_LOG_DIR=") || strings.HasPrefix(kv, "YAZIPANE_DEBUG=") {

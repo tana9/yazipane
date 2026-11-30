@@ -3,6 +3,7 @@ package commands
 import (
 	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -74,7 +75,7 @@ func Transfer(args []string) int {
 	if result.Code == opDone || result.Code == opAborted || result.Code == opPartial {
 		fmt.Fprint(os.Stdout, result.Counts())
 	}
-	writeDetails(details)
+	writeDetails(os.Stdout, details)
 	return result.Code
 }
 
@@ -104,7 +105,7 @@ func Paste(args []string) int {
 		}
 		fmt.Fprintf(os.Stdout, "%s %s", verb, result.Counts())
 	}
-	writeDetails(details)
+	writeDetails(os.Stdout, details)
 	return result.Code
 }
 
@@ -125,10 +126,11 @@ type operationItem struct {
 	State string
 }
 
-func writeDetails(items []operationItem) {
+// writeDetails は完了以外の項目を 1 行ずつ（行頭の改行に続けて "状態 UTF-8 パスの 16 進表現"）w に書く。
+func writeDetails(w io.Writer, items []operationItem) {
 	for _, item := range items {
 		if item.State != "done" {
-			fmt.Fprintf(os.Stdout, "\n%s %s", item.State, hex.EncodeToString([]byte(item.Path)))
+			fmt.Fprintf(w, "\n%s %s", item.State, hex.EncodeToString([]byte(item.Path)))
 		}
 	}
 }

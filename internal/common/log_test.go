@@ -1,21 +1,43 @@
 package common
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/windows"
 )
 
-func TestLog_ログを書けない場合も例外を外に出さない(t *testing.T) {
+func TestLog_ログを書けない場合もpanicしない(t *testing.T) {
 	tmp := t.TempDir()
 	// フォルダの代わりにファイルを渡すと、フォルダを作れずログは無効になる
 	file := writeFile(t, filepath.Join(tmp, "not-a-dir"), "")
 	Enable(file, "test")
 	Write("message")
+}
+
+func TestLog_有効にしたときだけプロセスごとのファイルに追記する(t *testing.T) {
+	t.Cleanup(func() { logPath = "" })
+	dir := filepath.Join(t.TempDir(), "logs")
+
+	logPath = ""
+	Write("無効なので書かない")
+	Enable(dir, "test")
+	Write("1 行目")
+	Write("2 行目")
+
+	data, err := os.ReadFile(filepath.Join(dir, fmt.Sprintf("test-%d.log", os.Getpid())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+	if len(lines) != 2 || !strings.HasSuffix(lines[0], " 1 行目") || !strings.HasSuffix(lines[1], " 2 行目") {
+		t.Fatalf("got %q", data)
+	}
 }
 
 func setCreationTime(t *testing.T, path string, when time.Time) {
@@ -63,7 +85,7 @@ func TestLog_Prune_新しいものをkeep件だけ残す(t *testing.T) {
 	}
 }
 
-func TestLog_Prune_フォルダが無くても例外を外に出さない(t *testing.T) {
+func TestLog_Prune_フォルダが無くてもpanicしない(t *testing.T) {
 	tmp := t.TempDir()
 	Prune(filepath.Join(tmp, "missing"), 2)
 }

@@ -1,8 +1,10 @@
 package commands
 
 import (
+	"encoding/hex"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/tana9/yazipane/internal/testutil"
@@ -320,6 +322,41 @@ func TestFileOps_項目ごとの成功スキップ失敗を返す(t *testing.T) 
 		if got.items[i] != want[i] {
 			t.Errorf("items[%d] = %+v, want %+v", i, got.items[i], want[i])
 		}
+	}
+}
+
+func TestFileOps_完了以外の項目だけを状態と16進のパスで書く(t *testing.T) {
+	var out strings.Builder
+	writeDetails(&out, []operationItem{
+		{`C:\a.txt`, "done"},
+		{`C:\日本語.txt`, "skipped"},
+		{`C:\b.txt`, "pending"},
+	})
+	want := "\nskipped " + hex.EncodeToString([]byte(`C:\日本語.txt`)) + "\npending " + hex.EncodeToString([]byte(`C:\b.txt`))
+	if out.String() != want {
+		t.Fatalf("got %q, want %q", out.String(), want)
+	}
+}
+
+func TestFileOps_取り消しと失敗の結果を見分ける(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		hr      int32
+		aborted bool
+		want    OpResult
+	}{
+		{"完了", 0, false, OpResult{Code: opDone, Succeeded: 2}},
+		{"中止の通知", 0, true, OpResult{Code: opAborted, Succeeded: 2}},
+		{"ユーザーの取り消し", eUserCancelled, false, OpResult{Code: opAborted, Succeeded: 2}},
+		{"ERROR_CANCELLED", hresultErrorCancelled, false, OpResult{Code: opAborted, Succeeded: 2}},
+		{"できたものがあれば途中失敗", -1, false, OpResult{Code: opPartial, Succeeded: 2, Errors: 1}},
+	} {
+		if got := operationResult(c.hr, c.aborted, 3, 2, 0, 0); got != c.want {
+			t.Errorf("%s: got %+v, want %+v", c.name, got, c.want)
+		}
+	}
+	if got := operationResult(-1, false, 2, 0, 0, 2); got.Code != opFailed {
+		t.Errorf("できたものが無い失敗: got %+v", got)
 	}
 }
 

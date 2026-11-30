@@ -174,7 +174,7 @@ func sinkPreTransfer(self, flags, item, destFolder, name uintptr) uintptr { retu
 
 func sinkPostTransfer(self, flags, item, destFolder, name, hr, created uintptr) (result uintptr) {
 	defer func() {
-		// 例外（panic）をネイティブ側へ投げると落ちるので、記録だけして続ける
+		// panic がネイティブ側へ抜けるとプロセスごと落ちるので、記録だけして続ける
 		if r := recover(); r != nil {
 			common.Write(fmt.Sprintf("fileop sink: %v", r))
 		}

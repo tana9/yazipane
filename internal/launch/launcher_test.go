@@ -1,6 +1,7 @@
 package launch
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -234,4 +235,97 @@ func mkTestDirIn(t *testing.T, base, name string) string {
 		t.Fatal(err)
 	}
 	return abs
+}
+
+func TestParseOptions_フラグとフォルダを分ける(t *testing.T) {
+	got := parseOptions([]string{`C:\a`, "--debug", `D:\b`, "--reuse"})
+	if !got.Debug || !got.Reuse || strings.Join(got.Dirs, "|") != `C:\a|D:\b` {
+		t.Fatalf("got %+v", got)
+	}
+	if got := parseOptions(nil); got.Debug || got.Reuse || len(got.Dirs) != 0 {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestBuildEnvironment_起動ごとの値を渡しデバッグの値は引き継がない(t *testing.T) {
+	base := []string{"PATH=C:\\bin", "YAZIPANE_LOG_DIR=C:\\old", "YAZIPANE_DEBUG=1", "OTHER=x"}
+	env := buildEnvironment(base, envVars{
+		BaseDir: `C:\state`, YaziDir: `C:\state\yazi`, Yazi: `C:\yazi.exe`, Exe: `C:\yazipane.exe`,
+		Left: `C:\l`, Right: `C:\r`, ID: 41, Warnings: []string{"w1", "w2"}, RestoreWindow: true,
+	})
+	want := map[string]string{
+		"OTHER":                   "x",
+		"YAZIPANE_CONFIG_HOME":    `C:\state\yazi`,
+		"YAZIPANE_YAZI":           `C:\yazi.exe`,
+		"YAZIPANE_EXE":            `C:\yazipane.exe`,
+		"YAZIPANE_LEFT_DIR":       `C:\l`,
+		"YAZIPANE_RIGHT_DIR":      `C:\r`,
+		"YAZIPANE_LEFT_ID":        "41",
+		"YAZIPANE_RIGHT_ID":       "42",
+		"YAZIPANE_STATE_DIR":      `C:\state`,
+		"YAZIPANE_WARNINGS":       "w1\nw2",
+		"YAZIPANE_RESTORE_WINDOW": "1",
+	}
+	for key, value := range want {
+		if got := envValue(env, key); got != value {
+			t.Errorf("%s = %q, want %q", key, got, value)
+		}
+	}
+	// 親のデバッグ用の値は引き継がない（--debug でないのにログを書かないように）
+	for _, key := range []string{"YAZIPANE_LOG_DIR", "YAZIPANE_DEBUG", "YAZI_LOG"} {
+		if got := envValue(env, key); got != "" {
+			t.Errorf("%s = %q", key, got)
+		}
+	}
+	if got := envValue(buildEnvironment(base, envVars{}), "YAZIPANE_RESTORE_WINDOW"); got != "" {
+		t.Errorf("RESTORE_WINDOW = %q", got)
+	}
+}
+
+func TestBuildEnvironment_デバッグ時はログの場所を渡す(t *testing.T) {
+	env := buildEnvironment(nil, envVars{LogDir: `C:\logs\1`})
+	for key, value := range map[string]string{"YAZIPANE_LOG_DIR": `C:\logs\1`, "YAZIPANE_DEBUG": "1", "YAZI_LOG": "debug"} {
+		if got := envValue(env, key); got != value {
+			t.Errorf("%s = %q, want %q", key, got, value)
+		}
+	}
+}
+
+func TestEnvValue_同じ名前なら後のものを使う(t *testing.T) {
+	env := []string{"A=1", "AB=2", "A=3"}
+	if got := envValue(env, "A"); got != "3" {
+		t.Fatalf("got %q", got)
+	}
+	if got := envValue(env, "B"); got != "" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestGenerateConfig_設定を書き出し普段の設定の問題は警告で返す(t *testing.T) {
+	tmp := t.TempDir()
+	user := mkTestDirIn(t, tmp, "user")
+	if err := os.WriteFile(filepath.Join(user, "yazi.toml"), []byte("[mgr\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	assets := os.DirFS(filepath.Join("..", ".."))
+	yaziDir := filepath.Join(tmp, "yazi")
+	warnings, err := generateConfig(tmp, yaziDir, user, assets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "yazi.toml") {
+		t.Fatalf("warnings = %q", warnings)
+	}
+	want, err := fs.ReadFile(assets, "assets/wezterm.lua")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(tmp, "wezterm.lua")); err != nil || string(got) != string(want) {
+		t.Fatalf("wezterm.lua: %v", err)
+	}
+	for _, name := range []string{"yazi.toml", "keymap.toml", "theme.toml", "init.lua", filepath.Join("plugins", "yazipane.yazi", "main.lua")} {
+		if _, err := os.Stat(filepath.Join(yaziDir, name)); err != nil {
+			t.Error(err)
+		}
+	}
 }
