@@ -41,17 +41,19 @@ yazipane のコードを変更するエージェント向けの注意点。プ�
 
 - リフレクションに頼るコードは書かない（Go では元々一般的ではないが、将来の依存先選びでも避ける）。
 - TOML は `go-toml/v2` 経由で読み書きし、`map[string]any` / `[]any` の汎用構造として操作する（`internal/launch/yaziconfig.go`）。
-- COM は vtable を直接呼ぶ（`internal/interop/com.go`: `Call` / `HRESULT` / `QueryInterface` / `Release` / `Check`）。
-  `go-ole` などのサードパーティ COM ライブラリは使わない。
+- COM の Windows 標準インターフェースは `github.com/zzl/go-win32api/v2/win32` の型・メソッドを使う。
+  独自の `IFileOperationProgressSink` は同ライブラリの vtable 型を使って実装する（`internal/commands/sink.go`）。
+  COM の初期化・スレッド・参照・コールバックの寿命は呼び出し側で管理する。
+  ライブラリは 64-bit のみを公式のサポート・テスト対象としている。386 や ARM 系を変更するときは対象環境でも検証する。
 - P/Invoke は `golang.org/x/sys/windows` の関数、無ければ `windows.NewLazySystemDLL` + `LazyProc.Call`。
   複数のファイルで使う Win32 API・構造体（`POINT` / `RECT` など）は `internal/interop/native.go` に置き、ファイル固有のものだけ各ファイルに置く。
 - ダイアログやメニューの持ち主になる見えないウィンドウは `interop.CreateOwnerWindow`（前面化・中央寄せも `interop` 側）を使う。
 - 起動速度（約 0.15 秒）が重要。右クリックのたびに exe が起動されるため、起動時に重い処理を足さない。
 - `go vet` の `unsafeptr` 警告は、vtable やポインタ引数を `uintptr` に変換して syscall 経由で渡すコード全般で必ず出るため、
-  `task lint` / CI では `-unsafeptr=false` で無効にしている。これらが安全な理由（ネイティブ・GC 管理外のメモリを指すポインタの
-  ポインタ⇄uintptr 往復である、または呼び出しの間ローカル変数として参照が生き続ける）は `internal/interop/native.go` の
-  パッケージ doc コメントに書いてある。新しく同種のコードを書くときも、ポインタの元の変数が呼び出しの間生き続けることを確認する
-  （怪しい場合は `runtime.KeepAlive` を呼ぶ。`internal/commands/shellmenu.go` の `invokeCommand` 参照）。
+  `task lint` / CI では `-unsafeptr=false` で無効にしている。ネイティブのメモリと Go が管理するメモリを区別し、
+  新しく同種のコードを書くときはそれぞれの参照とメモリの寿命を確認する（構造体内の Go ポインタもポインタ型で保持する）。
+  `uintptr` は参照を保持しないため、Go のメモリを指す引数はライブラリの型付きメソッドを使うか、
+  `syscall.SyscallN` の引数式で直接変換する。`runtime.KeepAlive` だけではスタック移動の対策にならない。
 
 ## 方針: yazi / WezTerm でできることはそちらに任せる
 
@@ -102,7 +104,7 @@ yazipane のコードを変更するエージェント向けの注意点。プ�
 - 独自の一覧などの画面は、自前の色を決めずにテーマの対応する項目（選択の一覧なら `[pick]`、キー候補なら `[which]`）を使う。
 - `Shift+F10` の右クリックメニューをカーソル位置のファイルの上に出す仕組み:
   - `wezterm.lua` が定期的な確認（`check`）のたびに、各ペインの画面上の位置（セルの大きさ・左上の余白込み）を
-    `%YAZIPANE_STATE_DIR%\pane-<left|right>.txt` に書き出す（変わったときだけ）。`internal/commands/shellmenu.go` の
+    `%YAZIPANE_STATE_DIR%\pane-<yazi のクライアント ID>.txt` に書き出す（変わったときだけ。ウィンドウごとに分離し終了時に消す）。`internal/commands/shellmenu.go` の
     `screenPointForCell` はこれを読むだけで、`wezterm cli` 等のプロセスは起動しない
     （メニューのたびにプロセスが増える上、ソケットに繋がらないと `wezterm-mux-server` を裏で起動してしまうことがあり、調査の上でやめた）。
   - ファイルが無い・壊れている・col/row がペインの大きさに合わない（ウィンドウのリサイズ直後等）ときは `ok=false` を返し、

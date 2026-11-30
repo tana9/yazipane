@@ -4,12 +4,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"time"
 	"unsafe"
 
+	"github.com/zzl/go-win32api/v2/win32"
 	"golang.org/x/sys/windows"
 
 	"github.com/tana9/yazipane/internal/common"
@@ -107,7 +107,7 @@ type cmInvokeCommandInfoEx struct {
 	lpTitle       uintptr
 	lpVerbW       uintptr
 	lpParametersW uintptr
-	lpDirectoryW  uintptr
+	lpDirectoryW  *uint16
 	lpTitleW      uintptr
 	ptInvoke      interop.POINT
 }
@@ -132,7 +132,11 @@ func ContextMenu(args []string) int {
 		return 2
 	}
 
-	defer interop.OleSession()()
+	endOLE, err := interop.OleSession()
+	if err != nil {
+		return writeCommandErr(err)
+	}
+	defer endOLE()
 
 	// 最初のパスの親フォルダを基準にし、同じフォルダにあるものだけを対象にする
 	items, err := interop.ParseShellItems(paths)
@@ -289,11 +293,9 @@ func getVerb(cm unsafe.Pointer, offset uint32) (string, bool) {
 
 func invokeCommand(cm unsafe.Pointer, hwnd uintptr, verb uint32, dir string, pt interop.POINT) error {
 	var dirBuf *uint16
-	var dirPtr uintptr
 	if dir != "" {
 		if p, err := windows.UTF16PtrFromString(dir); err == nil {
 			dirBuf = p
-			dirPtr = uintptr(unsafe.Pointer(p))
 		}
 	}
 	info := cmInvokeCommandInfoEx{
@@ -301,7 +303,7 @@ func invokeCommand(cm unsafe.Pointer, hwnd uintptr, verb uint32, dir string, pt 
 		hwnd:         hwnd,
 		lpVerb:       uintptr(verb),
 		lpVerbW:      uintptr(verb),
-		lpDirectoryW: dirPtr,
+		lpDirectoryW: dirBuf,
 		nShow:        swShowNormal,
 		ptInvoke:     pt,
 	}
@@ -313,7 +315,6 @@ func invokeCommand(cm unsafe.Pointer, hwnd uintptr, verb uint32, dir string, pt 
 		info.fMask |= cmicMaskShiftDown
 	}
 	hr := contextMenuInvokeCommand(cm, &info)
-	runtime.KeepAlive(dirBuf)
 	return interop.Check(hr)
 }
 
@@ -398,18 +399,18 @@ func keyDown(vk uintptr) bool {
 // ---- Shift+F10（キー操作）のメニュー位置: WezTerm のセル位置を画面座標に変換する ----
 //
 // wezterm.lua が定期的な確認（check）の中で、ペインごとの画面上の位置（セルの大きさ・左上の余白を含む）を
-// %YAZIPANE_STATE_DIR%\pane-<left|right>.txt に書き出している（変わったときだけ）。
+// %YAZIPANE_STATE_DIR%\pane-<yazi のクライアント ID>.txt に書き出している（変わったときだけ）。
 // ここではそれを読むだけで、`wezterm cli` のようなプロセスは起動しない
 // （起動のたびに増える上、ソケットに繋がらないと wezterm-mux-server を裏で起動してしまうことがある）。
 
-// paneGeometry は pane-<side>.txt の中身（1 行、空白区切りの整数 8 個）。
+// paneGeometry はペインの位置ファイルの中身（1 行、空白区切りの整数 8 個）。
 type paneGeometry struct {
 	Left, Top, Width, Height int32
 	PixelWidth, PixelHeight  int32
 	PaddingLeft, PaddingTop  int32
 }
 
-// parsePaneGeometry は pane-<side>.txt の中身を読む。壊れていれば ok=false。
+// parsePaneGeometry はペインの位置ファイルの中身を読む。壊れていれば ok=false。
 func parsePaneGeometry(text string) (paneGeometry, bool) {
 	nums, ok := common.ParseInt32Fields(text, 8)
 	if !ok {
@@ -427,14 +428,13 @@ func parsePaneGeometry(text string) (paneGeometry, bool) {
 
 // screenPointForCell は、前面ウィンドウ（WezTerm と仮定）のクライアント領域を基準に、
 // 今のペインの col 列・row 行（ペイン内の相対セル位置）を画面座標に変換する。
-// pane-<side>.txt が無い・壊れている・col/row がペインの大きさに合わない等で分からなければ ok=false。
+// 位置ファイルが無い・壊れている・col/row がペインの大きさに合わない等で分からなければ ok=false。
 func screenPointForCell(col, row int) (interop.POINT, bool) {
-	stateDir := os.Getenv("YAZIPANE_STATE_DIR")
-	side := os.Getenv("YAZIPANE_SIDE")
-	if stateDir == "" || side == "" {
+	path := paneGeometryPath(os.Getenv("YAZIPANE_STATE_DIR"), os.Getenv("YAZIPANE_PANE_ID"))
+	if path == "" {
 		return interop.POINT{}, false
 	}
-	data, err := os.ReadFile(filepath.Join(stateDir, "pane-"+side+".txt"))
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return interop.POINT{}, false
 	}
@@ -458,6 +458,18 @@ func screenPointForCell(col, row int) (interop.POINT, bool) {
 	return cellToScreenPoint(origin, pane, col, row), true
 }
 
+func paneGeometryPath(stateDir, id string) string {
+	if stateDir == "" || id == "" {
+		return ""
+	}
+	for _, c := range id {
+		if c < '0' || c > '9' {
+			return ""
+		}
+	}
+	return filepath.Join(stateDir, "pane-"+id+".txt")
+}
+
 // cellToScreenPoint は、ペイン（左上の余白込みで原点 origin に置かれているもの）の col 列・row 行の
 // 「すぐ下」の画面座標を求める（テストしやすいよう純粋な計算だけ切り出したもの）。
 func cellToScreenPoint(origin interop.POINT, pane paneGeometry, col, row int) interop.POINT {
@@ -468,27 +480,27 @@ func cellToScreenPoint(origin interop.POINT, pane paneGeometry, col, row int) in
 	return interop.POINT{X: x, Y: y}
 }
 
-// ---- IContextMenu / IContextMenu2 / IContextMenu3（vtable を直接呼ぶ） ----
+// ---- IContextMenu / IContextMenu2 / IContextMenu3（型付き API の補助） ----
 
 // IContextMenu::QueryContextMenu (3), InvokeCommand (4), GetCommandString (5)
 // IContextMenu2::HandleMenuMsg (6), IContextMenu3::HandleMenuMsg2 (7)
 
 func contextMenuQueryContextMenu(cm unsafe.Pointer, hmenu uintptr, index, first, last, flags uint32) int32 {
-	return interop.HRESULT(cm, 3, hmenu, uintptr(index), uintptr(first), uintptr(last), uintptr(flags))
+	return int32((*win32.IContextMenu)(cm).QueryContextMenu(win32.HMENU(hmenu), index, first, last, flags))
 }
 
 func contextMenuInvokeCommand(cm unsafe.Pointer, info *cmInvokeCommandInfoEx) int32 {
-	return interop.HRESULT(cm, 4, uintptr(unsafe.Pointer(info)))
+	return int32((*win32.IContextMenu)(cm).InvokeCommand((*win32.CMINVOKECOMMANDINFO)(unsafe.Pointer(info))))
 }
 
 func contextMenuGetCommandString(cm unsafe.Pointer, idCmd uintptr, typ uint32, name *uint16, cch uint32) int32 {
-	return interop.HRESULT(cm, 5, idCmd, uintptr(typ), 0, uintptr(unsafe.Pointer(name)), uintptr(cch))
+	return int32((*win32.IContextMenu)(cm).GetCommandString(idCmd, typ, nil, (*byte)(unsafe.Pointer(name)), cch))
 }
 
 func contextMenu2HandleMenuMsg(cm2 unsafe.Pointer, msg uint32, w, l uintptr) int32 {
-	return interop.HRESULT(cm2, 6, uintptr(msg), w, l)
+	return int32((*win32.IContextMenu2)(cm2).HandleMenuMsg(msg, w, l))
 }
 
 func contextMenu3HandleMenuMsg2(cm3 unsafe.Pointer, msg uint32, w, l uintptr, result *uintptr) int32 {
-	return interop.HRESULT(cm3, 7, uintptr(msg), w, l, uintptr(unsafe.Pointer(result)))
+	return int32((*win32.IContextMenu3)(cm3).HandleMenuMsg2(msg, w, l, result))
 }

@@ -83,10 +83,10 @@ local function parse_counts(s)
 end
 
 --- コピー / 移動 / 貼り付けの結果を通知する。
---- 終了コード 0 = 実行した（件数あり）/ 4 = 途中で中止 / 5 = 対象が無い / それ以外 = 失敗。what は「反対ペインへコピー」など。
+--- 終了コード 0 = 完了 / 4 = 途中で中止 / 5 = 対象が無い / 6 = 途中で失敗 / それ以外 = 失敗。what は「反対ペインへコピー」など。
 --- 実行できたら true。
 local function notify_result(what, code, out, err)
-	if code == 0 or code == 4 then
+	if code == 0 or code == 4 or code == 6 then
 		local done, skipped, errors = parse_counts(out)
 		local notes = {}
 		if skipped > 0 then
@@ -96,7 +96,9 @@ local function notify_result(what, code, out, err)
 			notes[#notes + 1] = string.format("%d 件は失敗", errors)
 		end
 		local note = #notes > 0 and ("（" .. table.concat(notes, "、") .. "）") or ""
-		if code == 4 then
+		if code == 6 then
+			notify(string.format("%sは途中で失敗しました（%d 件は完了）%s", what, done, note), "error")
+		elseif code == 4 then
 			notify(string.format("%sを中止しました（%d 件は完了）%s", what, done, note), "warn")
 		elseif done == 0 then
 			notify(string.format("%sしたものはありません%s", what, note), errors > 0 and "error" or "warn")
@@ -266,10 +268,11 @@ local end_drag = ya.sync(function(state) state.dragging = false end)
 -- 反対ペインのカレントディレクトリ（最後に通知されたもの / 問い合わせへの返事）
 local get_fresh_peer_cwd = ya.sync(function(state) return state.peer_cwd_fresh end)
 
--- 反対ペインに今のディレクトリを問い合わせる（返事は yazipane-cwd で届く）
+-- 反対ペインに今のディレクトリを問い合わせる（識別子付きの返事を待つ）
 local request_peer_cwd = ya.sync(function(state)
 	state.peer_cwd_fresh = nil
-	pub("yazipane-hello", true)
+	state.peer_request = (state.peer_request or 0) + 1
+	pub("yazipane-request", state.peer_request)
 end)
 
 local send_push = ya.sync(function() pub("yazipane-cd", tostring(cx.active.current.cwd)) end)
@@ -551,7 +554,7 @@ local function transfer(action, confirm, targets)
 	if notify_result("反対ペインへ" .. verb, code, out, err) then
 		clear_selection()
 	end
-	if code == 0 or code == 4 then
+	if code == 0 or code == 4 or code == 6 then
 		ya.emit("plugin", { "yazipane", "free" })
 	end
 end
@@ -573,18 +576,33 @@ local function compare()
 	-- Windows 側のファイルシステムに名前解決させ、大文字小文字や Unicode の違いを正しく扱う。
 	local function child_cha(dir, name)
 		local child = Url(dir):join(name)
-		return fs.cha(child, true)
+		local cha, err = fs.cha(child, true)
+		---@cast err any
+		if not cha and err and err.kind == "NotFound" then
+			-- リンク先だけが無い場合は、項目そのものが無いとは扱わない。
+			local link, link_err = fs.cha(child, false)
+			if link then return nil, nil end
+			return nil, link_err
+		end
+		return cha, err
 	end
 	local visible = {}
 	for _, f in ipairs(get_current_files()) do visible[f.url] = true end
 	local current_label = SIDE == "right" and "右" or "左"
 	local peer_label = SIDE == "right" and "左" or "右"
-	local picks, lines, seen = {}, {}, {}
+	local picks, lines = {}, {}
 	for _, f in ipairs(ours) do
-		local p = child_cha(dest, f.name)
-		if not p then
-			lines[#lines + 1] = current_label .. "のみ  " .. f.name
-			if visible[tostring(f.url)] then picks[#picks + 1] = tostring(f.url) end
+		local p, cha_err = child_cha(dest, f.name)
+		---@cast cha_err any
+		if f.cha.is_dummy then
+			lines[#lines + 1] = "情報を取得できない  " .. f.name
+		elseif not p then
+			if cha_err and cha_err.kind == "NotFound" then
+				lines[#lines + 1] = current_label .. "のみ  " .. f.name
+				if visible[tostring(f.url)] then picks[#picks + 1] = tostring(f.url) end
+			else
+				lines[#lines + 1] = "情報を取得できない  " .. f.name
+			end
 		elseif f.cha.is_dummy or p.is_dummy then
 			lines[#lines + 1] = "情報を取得できない  " .. f.name
 		elseif f.cha.is_dir ~= p.is_dir then
@@ -604,7 +622,15 @@ local function compare()
 		end
 	end
 	for _, f in ipairs(theirs) do
-		if not child_cha(get_cwd(), f.name) then lines[#lines + 1] = peer_label .. "のみ  " .. f.name end
+		local p, cha_err = child_cha(get_cwd(), f.name)
+		---@cast cha_err any
+		if not p then
+			if cha_err and cha_err.kind == "NotFound" then
+				lines[#lines + 1] = peer_label .. "のみ  " .. f.name
+			else
+				lines[#lines + 1] = "情報を取得できない  " .. f.name
+			end
+		end
 	end
 	table.sort(lines)
 	if #lines == 0 then lines[1] = "直下の名前・種類・更新日時・サイズに差はありません（内容は比較しません）" end
@@ -685,7 +711,7 @@ local function paste_clipboard()
 	-- 出力は "copy|move できた件数 スキップした件数 失敗した件数"
 	local kind = (out or ""):match("^(%a+) ")
 	notify_result(kind == "move" and "移動" or "貼り付け", code, out, err)
-	if code == 0 or code == 4 then
+	if code == 0 or code == 4 or code == 6 then
 		ya.emit("plugin", { "yazipane", "free" })
 	end
 end
@@ -846,9 +872,16 @@ function M:setup()
 
 	ps.sub_remote("yazipane-cwd", function(cwd)
 		state.peer_cwd = cwd
-		state.peer_cwd_fresh = cwd
 	end)
 	ps.sub_remote("yazipane-hello", function() publish_cwd() end)
+	ps.sub_remote("yazipane-request", function(id)
+		pub("yazipane-response", { id = id, cwd = tostring(cx.active.current.cwd) })
+	end)
+	ps.sub_remote("yazipane-response", function(response)
+		if type(response) == "table" and response.id == state.peer_request then
+			state.peer_cwd_fresh = response.cwd
+		end
+	end)
 	ps.sub_remote("yazipane-cd", function(url) ya.emit("cd", { url, raw = true }) end)
 	ps.sub_remote("yazipane-preview", function(hide) apply_remote_preview(state, hide) end)
 	ps.sub_remote("yazipane-quit", function() ya.emit("quit", {}) end)

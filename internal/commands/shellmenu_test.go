@@ -2,9 +2,34 @@ package commands
 
 import (
 	"testing"
+	"unsafe"
 
 	"github.com/tana9/yazipane/internal/interop"
 )
+
+func TestContextMenu_構造体のポインタ配置(t *testing.T) {
+	var info cmInvokeCommandInfoEx
+	var want uintptr = 48
+	if unsafe.Sizeof(uintptr(0)) == 8 {
+		want = 80
+	}
+	if got := unsafe.Offsetof(info.lpDirectoryW); got != want {
+		t.Fatalf("ディレクトリのオフセット: %d", got)
+	}
+}
+
+func TestPaneGeometryPath_ペインごとに分離し不正な識別子は使わない(t *testing.T) {
+	left := paneGeometryPath(`C:\state`, "11")
+	right := paneGeometryPath(`C:\state`, "12")
+	if left == "" || right == "" || left == right {
+		t.Fatalf("%q %q", left, right)
+	}
+	for _, id := range []string{"", "../11", "1\\2", "left"} {
+		if got := paneGeometryPath(`C:\state`, id); got != "" {
+			t.Errorf("%q: %q", id, got)
+		}
+	}
+}
 
 func TestCellToScreenPoint_ペインの左上なら行のすぐ下に出る(t *testing.T) {
 	pane := paneGeometry{Left: 0, Top: 0, Width: 120, Height: 30, PixelWidth: 1200, PixelHeight: 600}

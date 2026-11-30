@@ -1,6 +1,7 @@
 package launch
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -10,6 +11,32 @@ import (
 	toml "github.com/pelletier/go-toml/v2"
 	"golang.org/x/sys/windows"
 )
+
+func BenchmarkBuild_変更なし(b *testing.B) {
+	tmp := b.TempDir()
+	user, dst := filepath.Join(tmp, "user"), filepath.Join(tmp, "out")
+	for i := 0; i < 500; i++ {
+		path := filepath.Join(user, "plugins", fmt.Sprintf("plugin-%02d.yazi", i/25), fmt.Sprintf("file-%03d.lua", i))
+		if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
+			b.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("-- plugin\n"), 0o666); err != nil {
+			b.Fatal(err)
+		}
+	}
+	assets := os.DirFS(filepath.Join("..", ".."))
+	var warnings []string
+	if err := Build(dst, user, assets, &warnings); err != nil {
+		b.Fatal(err)
+	}
+	b.ResetTimer()
+	for b.Loop() {
+		warnings = nil
+		if err := Build(dst, user, assets, &warnings); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
 
 func writeTestFile(t *testing.T, base, rel, content string) string {
 	t.Helper()
@@ -278,6 +305,117 @@ func fakeAssets(t *testing.T) fs.FS {
 		}
 	}
 	return os.DirFS(tmp)
+}
+
+func TestBuild_リンクされたプラグインをコピーする(t *testing.T) {
+	tmp := t.TempDir()
+	user := filepath.Join(tmp, "user")
+	target := filepath.Join(tmp, "plugin")
+	writeTestFile(t, target, "main.lua", "-- linked")
+	plugins := filepath.Join(user, "plugins")
+	if err := os.MkdirAll(plugins, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(plugins, "linked.yazi")); err != nil {
+		t.Skipf("リンクを作成できません: %v", err)
+	}
+	out := filepath.Join(tmp, "out")
+	var warnings []string
+	if err := Build(out, user, fakeAssets(t), &warnings); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(out, "plugins", "linked.yazi", "main.lua"))
+	if err != nil || string(data) != "-- linked" {
+		t.Fatalf("%q %v", data, err)
+	}
+}
+
+func TestBuildPlugins_一覧を読めなければ生成済みプラグインを残す(t *testing.T) {
+	tmp := t.TempDir()
+	user := filepath.Join(tmp, "user")
+	plugins := filepath.Join(user, "plugins")
+	if err := os.MkdirAll(plugins, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	p, err := windows.UTF16PtrFromString(plugins)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := windows.CreateFile(p, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(h)
+	out := filepath.Join(tmp, "out")
+	path := writeTestFile(t, out, "plugins/old.yazi/main.lua", "残す")
+	if err := buildPlugins(out, user, fakeAssets(t)); err == nil {
+		t.Fatal("一覧を読めない場合にエラーが必要")
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "残す" {
+		t.Fatalf("生成済みプラグインが失われた: %q %v", data, err)
+	}
+}
+
+func TestBuildPlugins_壊れたリンクを無視する(t *testing.T) {
+	tmp := t.TempDir()
+	user := filepath.Join(tmp, "user")
+	plugins := filepath.Join(user, "plugins")
+	if err := os.MkdirAll(plugins, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(tmp, "missing"), filepath.Join(plugins, "broken")); err != nil {
+		t.Skipf("リンクを作成できません: %v", err)
+	}
+	if err := buildPlugins(filepath.Join(tmp, "out"), user, fakeAssets(t)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBuild_読めない設定を消さずに失敗する(t *testing.T) {
+	for _, name := range []string{"vfs.toml", "init.lua"} {
+		t.Run(name, func(t *testing.T) {
+			tmp := t.TempDir()
+			user, out := filepath.Join(tmp, "user"), filepath.Join(tmp, "out")
+			src := writeTestFile(t, user, name, "普段の設定")
+			dst := writeTestFile(t, out, name, "生成済みの設定")
+			p, err := windows.UTF16PtrFromString(src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h, err := windows.CreateFile(p, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer windows.CloseHandle(h)
+			var warnings []string
+			if err := Build(out, user, fakeAssets(t), &warnings); err == nil {
+				t.Fatal("読み取り失敗時にエラーが必要")
+			}
+			data, err := os.ReadFile(dst)
+			if err != nil || string(data) != "生成済みの設定" {
+				t.Fatalf("生成済みの設定: %q %v", data, err)
+			}
+		})
+	}
+}
+
+func TestBuild_リンク先が無い設定フォルダを消さずに失敗する(t *testing.T) {
+	tmp := t.TempDir()
+	user, out := filepath.Join(tmp, "user"), filepath.Join(tmp, "out")
+	if err := os.MkdirAll(user, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(tmp, "missing"), filepath.Join(user, "flavors")); err != nil {
+		t.Skipf("リンクを作成できません: %v", err)
+	}
+	dst := writeTestFile(t, out, "flavors/theme/flavor.toml", "生成済み")
+	var warnings []string
+	if err := Build(out, user, fakeAssets(t), &warnings); err == nil {
+		t.Fatal("リンク先が無い場合にエラーが必要")
+	}
+	if data, err := os.ReadFile(dst); err != nil || string(data) != "生成済み" {
+		t.Fatalf("生成済みの設定: %q %v", data, err)
+	}
 }
 
 func TestBuild_普段の設定にyazipaneの設定を重ねて組み立てる(t *testing.T) {

@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 	"unsafe"
 
+	"github.com/zzl/go-win32api/v2/win32"
 	"golang.org/x/sys/windows"
 
 	"github.com/tana9/yazipane/internal/common"
@@ -17,12 +19,13 @@ import (
 // 元に戻す（Ctrl+Z）にも残る。進み具合の通知（IFileOperationProgressSink、sink.go）を受け取り、
 // 渡した項目ごとに「できた / スキップ / 失敗」を数える。
 
-// 終了コード: 0 = 完了 / 1 = 失敗 / 4 = 途中で取り消された / 5 = 対象が無い
+// 終了コード: 0 = 完了 / 1 = 失敗 / 4 = 途中で取り消された / 5 = 対象が無い / 6 = 途中で失敗
 const (
 	opDone    = 0
 	opFailed  = 1
 	opAborted = 4
 	opNothing = 5
+	opPartial = 6
 )
 
 // FOF_SILENT 等は externalFlags（テスト用）で渡す。
@@ -35,11 +38,7 @@ const (
 	fofxAddUndoRecord    uint32 = 0x20000000
 )
 
-const (
-	noError          = 0
-	clsctxAll        = 0x17
-	sigdnFilesysPath = 0x80058000
-)
+const noError = 0
 
 var (
 	eUserCancelledU        uint32 = 0x80270000 // COPYENGINE_E_USER_CANCELLED
@@ -48,13 +47,6 @@ var (
 	hresultErrorCancelled         = int32(hresultErrorCancelledU)
 
 	clsidFileOperation = interop.GUID("{3AD05575-8857-4850-9277-11B85BDB8E09}")
-	iidIFileOperation  = interop.GUID("{947AAB5F-0A5C-4C13-B4D6-4BF7836FC9F8}")
-	iidIShellItem      = interop.GUID("{43826D1E-E718-42EE-BC55-A1E261C37BFE}")
-
-	ole32 = interop.Ole32
-
-	procCoCreateInstance            = ole32.NewProc("CoCreateInstance")
-	procSHCreateItemFromParsingName = shell32.NewProc("SHCreateItemFromParsingName")
 )
 
 // OpResult はコピー / 移動の結果。件数は渡した項目（フォルダならフォルダ 1 つ）を単位に数える。
@@ -77,7 +69,7 @@ func Transfer(args []string) int {
 		return writeCommandErr(common.Errorf("使い方: --transfer copy|move <コピー先> <パス...>"))
 	}
 	result := Execute(args[0] == "move", args[1], args[2:], 0)
-	if result.Code == opDone || result.Code == opAborted {
+	if result.Code == opDone || result.Code == opAborted || result.Code == opPartial {
 		fmt.Fprint(os.Stdout, result.Counts())
 	}
 	return result.Code
@@ -98,7 +90,7 @@ func Paste(args []string) int {
 		return opNothing
 	}
 	result := Execute(move, args[0], files, 0)
-	if result.Code == opDone || result.Code == opAborted {
+	if result.Code == opDone || result.Code == opAborted || result.Code == opPartial {
 		// 切り取ったものは貼り付けた後には残っていないので、エクスプローラーと同じくクリップボードから消す
 		if move && shouldClearClipboard(result, len(files)) {
 			clearClipboard(sequence)
@@ -173,7 +165,7 @@ func Execute(move bool, dest string, paths []string, extraFlags uint32) OpResult
 	if move {
 		total.Skipped = len(sameDir)
 	}
-	for _, group := range groups {
+	for i, group := range groups {
 		if len(group) == 0 {
 			continue
 		}
@@ -185,6 +177,11 @@ func Execute(move bool, dest string, paths []string, extraFlags uint32) OpResult
 		next, stop := addResults(total, batch, len(group))
 		total = next
 		if stop {
+			if total.Code == opPartial {
+				for _, remaining := range groups[i+1:] {
+					total.Errors += len(remaining)
+				}
+			}
 			break
 		}
 	}
@@ -192,8 +189,7 @@ func Execute(move bool, dest string, paths []string, extraFlags uint32) OpResult
 }
 
 // addResults は分けて行った操作の結果を足し合わせる。count は今回の操作に渡した項目の数。
-// 先の操作でできたものがあるのに後の操作が失敗したときは、全体を失敗にせず、今回の項目を失敗の件数に数えて続ける
-// （失敗にすると件数を返さず、できたものがあっても「できません」とだけ表示されるため）。
+// 先の操作でできたものがあるのに後の操作が失敗したときは、途中失敗として件数を返す。
 // 戻り値の stop が true なら、残りの操作は行わない。
 func addResults(total, batch OpResult, count int) (sum OpResult, stop bool) {
 	sum = OpResult{
@@ -211,14 +207,19 @@ func addResults(total, batch OpResult, count int) (sum OpResult, stop bool) {
 			uncounted = 0
 		}
 		sum.Errors += uncounted
-		return sum, false
+		sum.Code = opPartial
+		return sum, true
 	}
 	sum.Code = batch.Code
 	return sum, true
 }
 
 func executeBatch(move bool, dst string, sources []string, flags uint32) OpResult {
-	defer interop.OleSession()()
+	endOLE, err := interop.OleSession()
+	if err != nil {
+		return failWith(err)
+	}
+	defer endOLE()
 
 	owner, cleanupOwner, err := interop.NewOwnerWindow()
 	if err != nil {
@@ -247,40 +248,39 @@ func failWith(err error) OpResult {
 // prepareFileOperation は IFileOperation を作り、送り先・各ソースのシェルアイテムを積む。
 // 戻り値の cleanup は、使い終わったら必ず呼ぶ（積んだアイテムと op を解放する）。失敗したときは
 // ここまでに確保したものをすでに解放済みなので、呼び出し側はあらためて cleanup を呼ばなくてよい。
-func prepareFileOperation(owner uintptr, dst string, sources []string, move bool, flags uint32) (op unsafe.Pointer, cleanup func(), err error) {
-	var items []unsafe.Pointer
-	var destItem unsafe.Pointer
+func prepareFileOperation(owner uintptr, dst string, sources []string, move bool, flags uint32) (op *win32.IFileOperation, cleanup func(), err error) {
+	var items []*win32.IShellItem
+	var destItem *win32.IShellItem
 	cleanup = func() {
 		for _, item := range items {
-			interop.Release(item)
+			item.Release()
 		}
 		if destItem != nil {
-			interop.Release(destItem)
+			destItem.Release()
 		}
 		if op != nil {
-			interop.Release(op)
+			op.Release()
 		}
 	}
-	fail := func(err error) (unsafe.Pointer, func(), error) {
+	fail := func(err error) (*win32.IFileOperation, func(), error) {
 		cleanup()
 		return nil, nil, err
 	}
 
-	clsid := clsidFileOperation
-	iid := iidIFileOperation
-	var hr int32
-	op, hr = coCreateInstance(&clsid, &iid)
-	if err := interop.Check(hr); err != nil {
+	clsid := syscall.GUID(clsidFileOperation)
+	hr := win32.CoCreateInstance(&clsid, nil, win32.CLSCTX_ALL, &win32.IID_IFileOperation, unsafe.Pointer(&op))
+	if err := interop.Check(int32(hr)); err != nil {
 		return fail(err)
 	}
-	if err := interop.Check(fileOperationSetOperationFlags(op, flags)); err != nil {
+	if err := interop.Check(int32(op.SetOperationFlags(win32.FILEOPERATION_FLAGS(flags)))); err != nil {
 		return fail(err)
 	}
-	if err := interop.Check(fileOperationSetOwnerWindow(op, owner)); err != nil {
+	if err := interop.Check(int32(op.SetOwnerWindow(win32.HWND(owner)))); err != nil {
 		return fail(err)
 	}
-	_, hr = fileOperationAdvise(op, ensureSinkPointer())
-	if err := interop.Check(hr); err != nil {
+	var cookie uint32
+	hr = op.Advise((*win32.IFileOperationProgressSink)(ensureSinkPointer()), &cookie)
+	if err := interop.Check(int32(hr)); err != nil {
 		return fail(err)
 	}
 
@@ -296,9 +296,9 @@ func prepareFileOperation(owner uintptr, dst string, sources []string, move bool
 		items = append(items, item)
 		var opHr int32
 		if move {
-			opHr = fileOperationMoveItem(op, item, destItem)
+			opHr = int32(op.MoveItem(item, destItem, nil, nil))
 		} else {
-			opHr = fileOperationCopyItem(op, item, destItem)
+			opHr = int32(op.CopyItem(item, destItem, nil, nil))
 		}
 		if err := interop.Check(opHr); err != nil {
 			return fail(err)
@@ -308,28 +308,43 @@ func prepareFileOperation(owner uintptr, dst string, sources []string, move bool
 }
 
 // performFileOperation は実際にコピー / 移動を実行し、中止・失敗・完了の結果を解釈する。
-func performFileOperation(op unsafe.Pointer, owner uintptr, move bool, dst string, sources []string) OpResult {
+func performFileOperation(op *win32.IFileOperation, owner uintptr, move bool, dst string, sources []string) OpResult {
 	// ダイアログを WezTerm のウィンドウの中央に、前面に出す
 	previous := interop.GetForegroundWindow()
 	interop.CenterOn(owner, previous)
 	interop.ForceForeground(owner, previous)
-	performHr := fileOperationPerformOperations(op)
-	aborted, _ := fileOperationGetAnyOperationsAborted(op)
+	performHr := int32(op.PerformOperations())
+	var aborted win32.BOOL
+	op.GetAnyOperationsAborted(&aborted)
 	interop.SetForegroundWindow(previous)
 
 	succeeded, skipped, errors := sinkSucceeded, sinkSkipped, sinkErrors
 	common.Write(fmt.Sprintf("fileop: %s %d -> %s hr=0x%08X aborted=%d succeeded=%d skipped=%d errors=%d",
 		opVerb(move), len(sources), dst, uint32(performHr), aborted, succeeded, skipped, errors))
 
-	if aborted != 0 || performHr == eUserCancelled || performHr == hresultErrorCancelled {
-		return OpResult{Code: opAborted, Succeeded: succeeded, Skipped: skipped, Errors: errors}
-	}
-	if performHr < 0 && succeeded == 0 && skipped == 0 {
+	result := operationResult(performHr, aborted != 0, len(sources), succeeded, skipped, errors)
+	if result.Code == opFailed || result.Code == opPartial {
 		// 失敗の内容はエクスプローラーのダイアログで表示済み
 		writeErr(common.Errorf("コピー / 移動に失敗しました (0x%08X)", uint32(performHr)))
-		return OpResult{Code: opFailed, Succeeded: succeeded, Skipped: skipped, Errors: errors}
 	}
-	return OpResult{Code: opDone, Succeeded: succeeded, Skipped: skipped, Errors: errors}
+	return result
+}
+
+func operationResult(hr int32, aborted bool, count, succeeded, skipped, errors int) OpResult {
+	r := OpResult{Code: opDone, Succeeded: succeeded, Skipped: skipped, Errors: errors}
+	if aborted || hr == eUserCancelled || hr == hresultErrorCancelled {
+		r.Code = opAborted
+	} else if hr < 0 {
+		if succeeded == 0 && skipped == 0 {
+			r.Code = opFailed
+		} else {
+			r.Code = opPartial
+			if uncounted := count - succeeded - skipped - errors; uncounted > 0 {
+				r.Errors += uncounted
+			}
+		}
+	}
+	return r
 }
 
 func opVerb(move bool) string {
@@ -343,63 +358,15 @@ func isIn(path, dir string) bool {
 	return common.SameDir(filepath.Dir(path), dir)
 }
 
-func shellItem(path string) (unsafe.Pointer, error) {
+func shellItem(path string) (*win32.IShellItem, error) {
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, err
 	}
-	var item unsafe.Pointer
-	iid := iidIShellItem
-	r, _, _ := procSHCreateItemFromParsingName.Call(
-		uintptr(unsafe.Pointer(p)), 0, uintptr(unsafe.Pointer(&iid)), uintptr(unsafe.Pointer(&item)),
-	)
+	var item *win32.IShellItem
+	r := win32.SHCreateItemFromParsingName(p, nil, &win32.IID_IShellItem, unsafe.Pointer(&item))
 	if hr := int32(r); hr < 0 {
 		return nil, fmt.Errorf("パスを解決できません: %s (0x%08X)", path, uint32(hr))
 	}
 	return item, nil
-}
-
-func coCreateInstance(clsid, iid *windows.GUID) (unsafe.Pointer, int32) {
-	var out unsafe.Pointer
-	r, _, _ := procCoCreateInstance.Call(
-		uintptr(unsafe.Pointer(clsid)),
-		0,
-		clsctxAll,
-		uintptr(unsafe.Pointer(iid)),
-		uintptr(unsafe.Pointer(&out)),
-	)
-	return out, int32(r)
-}
-
-// IFileOperation: Advise (3), SetOperationFlags (5), SetOwnerWindow (9), MoveItem (14), CopyItem (16),
-// PerformOperations (21), GetAnyOperationsAborted (22)
-
-func fileOperationAdvise(op, sink unsafe.Pointer) (cookie uint32, hr int32) {
-	hr = interop.HRESULT(op, 3, uintptr(sink), uintptr(unsafe.Pointer(&cookie)))
-	return cookie, hr
-}
-
-func fileOperationSetOperationFlags(op unsafe.Pointer, flags uint32) int32 {
-	return interop.HRESULT(op, 5, uintptr(flags))
-}
-
-func fileOperationSetOwnerWindow(op unsafe.Pointer, hwnd uintptr) int32 {
-	return interop.HRESULT(op, 9, hwnd)
-}
-
-func fileOperationMoveItem(op, item, dest unsafe.Pointer) int32 {
-	return interop.HRESULT(op, 14, uintptr(item), uintptr(dest), 0, 0)
-}
-
-func fileOperationCopyItem(op, item, dest unsafe.Pointer) int32 {
-	return interop.HRESULT(op, 16, uintptr(item), uintptr(dest), 0, 0)
-}
-
-func fileOperationPerformOperations(op unsafe.Pointer) int32 {
-	return interop.HRESULT(op, 21)
-}
-
-func fileOperationGetAnyOperationsAborted(op unsafe.Pointer) (aborted int32, hr int32) {
-	hr = interop.HRESULT(op, 22, uintptr(unsafe.Pointer(&aborted)))
-	return aborted, hr
 }

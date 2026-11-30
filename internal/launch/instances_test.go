@@ -1,6 +1,7 @@
 package launch
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -15,6 +16,62 @@ func TestInstances_記録を読み戻せる(t *testing.T) {
 	entry, ok := ParseInstance(file)
 	if !ok || entry != (InstanceEntry{file, 100, 101, 4242}) {
 		t.Fatalf("got %+v, ok=%v", entry, ok)
+	}
+}
+
+func TestInstances_公開に失敗しても一時ファイルを消す(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "occupied.txt")
+	if err := os.Mkdir(file, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishInstance(file, "1\n2\n3\n"); err == nil {
+		t.Fatal("公開が成功した")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "occupied.txt" {
+		t.Fatalf("残ったファイル: %v %v", entries, err)
+	}
+}
+
+func TestReuse_移動失敗後もウィンドウを前面に出す(t *testing.T) {
+	var calls []string
+	emit := func(_ string, id uint64, dir string) bool {
+		calls = append(calls, fmt.Sprintf("cd %d %s", id, dir))
+		return false
+	}
+	find := func(pid int) uintptr { calls = append(calls, fmt.Sprintf("find %d", pid)); return 5 }
+	iconic := func(uintptr) bool { calls = append(calls, "iconic"); return true }
+	restore := func(uintptr) { calls = append(calls, "restore") }
+	focus := func(uintptr) { calls = append(calls, "focus") }
+	entry := InstanceEntry{LeftID: 1, RightID: 2, WeztermPID: 3}
+	if !reuse(entry, "ya", "left", "right", emit, find, iconic, restore, focus) {
+		t.Fatal("再利用できない")
+	}
+	if got := fmt.Sprint(calls); got != "[cd 1 left cd 2 right find 3 iconic restore focus]" {
+		t.Fatal(got)
+	}
+	calls = nil
+	if reuse(entry, "", "left", "right", emit, find, iconic, restore, focus) || len(calls) != 0 {
+		t.Fatal(calls)
+	}
+}
+
+func TestInstances_一時ファイルは記録として読まない(t *testing.T) {
+	tmp := t.TempDir()
+	dir := filepath.Join(tmp, "instances")
+	if err := os.MkdirAll(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "instance-incomplete.tmp")
+	if err := os.WriteFile(file, []byte("途中"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if got := NewInstances(tmp).Alive(); len(got) != 0 {
+		t.Fatal(got)
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -2,10 +2,10 @@ package common
 
 import (
 	"bytes"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 )
 
@@ -17,7 +17,19 @@ func WriteIfChanged(path string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0o666)
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".yazipane-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 // SyncDir は src の内容を dst にコピーし、src に無いものを dst から消す。
@@ -32,50 +44,73 @@ func SyncDir(src, dst string) error {
 	}
 
 	seen := map[string]struct{}{}
-	err := filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+	var copyDir func(string, string, []os.FileInfo) error
+	copyDir = func(dir, relative string, ancestors []os.FileInfo) error {
+		info, err := os.Stat(dir)
 		if err != nil {
 			return err
 		}
-		if p == src {
-			return nil
+		for _, ancestor := range ancestors {
+			if os.SameFile(info, ancestor) {
+				return fmt.Errorf("循環するリンクがあります: %s", dir)
+			}
 		}
-		rel, err := filepath.Rel(src, p)
+		ancestors = append(ancestors, info)
+		entries, err := os.ReadDir(dir)
 		if err != nil {
 			return err
 		}
-		seen[strings.ToLower(rel)] = struct{}{}
-		outPath := filepath.Join(dst, rel)
-		// 同じ名前でもファイル / フォルダの種類が違うものが dst に残っていたら、先に消す
-		// （そのままでは書き込みに失敗し、生成先を手で消すまで毎回起動できなくなる）
-		if d.IsDir() {
-			if info, err := os.Stat(outPath); err == nil && !info.IsDir() {
-				if err := os.Remove(outPath); err != nil {
+		for _, d := range entries {
+			p := filepath.Join(dir, d.Name())
+			rel := filepath.Join(relative, d.Name())
+			info, err := os.Stat(p)
+			if err != nil {
+				return err
+			}
+			seen[strings.ToLower(rel)] = struct{}{}
+			outPath := filepath.Join(dst, rel)
+			// 同じ名前でもファイル / フォルダの種類が違うものが dst に残っていたら、先に消す
+			// （そのままでは書き込みに失敗し、生成先を手で消すまで毎回起動できなくなる）
+			if info.IsDir() {
+				if info, err := os.Stat(outPath); err == nil && !info.IsDir() {
+					if err := os.Remove(outPath); err != nil {
+						return err
+					}
+				}
+				if err := os.MkdirAll(outPath, 0o777); err != nil {
+					return err
+				}
+				if err := copyDir(p, rel, ancestors); err != nil {
+					return err
+				}
+				continue
+			}
+			if info, err := os.Stat(outPath); err == nil && info.IsDir() {
+				if err := os.RemoveAll(outPath); err != nil {
 					return err
 				}
 			}
-			return os.MkdirAll(outPath, 0o777)
-		}
-		if info, err := os.Stat(outPath); err == nil && info.IsDir() {
-			if err := os.RemoveAll(outPath); err != nil {
+			data, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			if err := WriteIfChanged(outPath, data); err != nil {
 				return err
 			}
 		}
-		data, err := os.ReadFile(p)
-		if err != nil {
-			return err
-		}
-		return WriteIfChanged(outPath, data)
-	})
+		return nil
+	}
+	err := copyDir(src, "", nil)
 	if err != nil {
 		return err
 	}
 
-	var staleFiles []string
+	var staleFiles, staleDirs []string
 	err = filepath.WalkDir(dst, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if p == dst || d.IsDir() {
+		if p == dst {
 			return nil
 		}
 		rel, err := filepath.Rel(dst, p)
@@ -83,6 +118,10 @@ func SyncDir(src, dst string) error {
 			return err
 		}
 		if _, ok := seen[strings.ToLower(rel)]; !ok {
+			if d.IsDir() {
+				staleDirs = append(staleDirs, p)
+				return filepath.SkipDir
+			}
 			staleFiles = append(staleFiles, p)
 		}
 		return nil
@@ -96,33 +135,10 @@ func SyncDir(src, dst string) error {
 		}
 	}
 
-	// 深い階層から消す
-	var staleDirs []string
-	err = filepath.WalkDir(dst, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if p == dst || !d.IsDir() {
-			return nil
-		}
-		rel, err := filepath.Rel(dst, p)
-		if err != nil {
-			return err
-		}
-		if _, ok := seen[strings.ToLower(rel)]; !ok {
-			staleDirs = append(staleDirs, p)
-		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	slices.SortFunc(staleDirs, func(a, b string) int { return len(b) - len(a) })
+	// 不要なディレクトリは最上位だけを記録しているため、まとめて消す。
 	for _, p := range staleDirs {
-		if _, err := os.Stat(p); err == nil {
-			if err := os.RemoveAll(p); err != nil {
-				return err
-			}
+		if err := os.RemoveAll(p); err != nil {
+			return err
 		}
 	}
 	return nil

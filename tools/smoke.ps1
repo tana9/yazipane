@@ -70,6 +70,10 @@ try {
 
     # 起動直後は yazi がタイトルを設定するまで時間がかかることがある（マシンが重いときや、カバレッジを測る Debug のビルド）
     Test-Step 'ウィンドウタイトルに左右のフォルダ名' { (& $title) -match 'left\s+│\s+right' } 15
+    Test-Step '左右のペイン位置をクライアント ID ごとに記録する' {
+        (Test-Path -LiteralPath (Join-Path $state "pane-$left.txt")) -and
+        (Test-Path -LiteralPath (Join-Path $state "pane-$right.txt"))
+    }
 
     # F5 / F6（確認ダイアログを出さない copy-now / move-now を使う）
     Send-Emit $left reveal, (Join-Path $L 'a.txt'); Send-Emit $left plugin, yazipane, copy-now
@@ -173,23 +177,23 @@ try {
     Send-Emit $left plugin, yazipane, folder-pairs
     Test-Step 'Alt+B: メニューを再表示する' { (wezterm cli get-text --pane-id $leftPane) -match '(?m)^│> s\s+' }
     wezterm cli send-text --pane-id $leftPane --no-paste 'o'
-    Test-Step 'Alt+B: 保存した組を一覧に出す' { (wezterm cli get-text --pane-id $leftPane) -match [regex]::Escape($pairName) }
+    Test-Step 'Alt+B: 保存した組を一覧に出す' { (wezterm cli get-text --pane-id $leftPane) -match ('(?m)^│(?:> |  )[a-z0-9].*?' + [regex]::Escape($pairName)) }
     $pairText = (wezterm cli get-text --pane-id $leftPane | Out-String)
-    $pairMatch = [regex]::Match($pairText, '(?m)^│(?:> |  )([a-z0-9])\s+' + [regex]::Escape($pairName))
+    $pairMatch = [regex]::Match($pairText, '(?m)^│(?:> |  )([a-z0-9])[^\r\n]*?' + [regex]::Escape($pairName))
     if ($pairMatch.Success) { wezterm cli send-text --pane-id $leftPane --no-paste $pairMatch.Groups[1].Value }
     Test-Step 'Alt+B: 保存した左右のフォルダを復元する' { (& $title) -match 'left\s+│\s+right' }
     Send-Emit $left plugin, yazipane, folder-pairs
     Test-Step 'Alt+B: 削除メニューを表示する' { (wezterm cli get-text --pane-id $leftPane) -match '(?m)^│> s\s+' }
     wezterm cli send-text --pane-id $leftPane --no-paste 'd'
-    Test-Step 'Alt+B: 削除する組を表示する' { (wezterm cli get-text --pane-id $leftPane) -match [regex]::Escape($pairName) }
+    Test-Step 'Alt+B: 削除する組を表示する' { (wezterm cli get-text --pane-id $leftPane) -match ('(?m)^│(?:> |  )[a-z0-9].*?' + [regex]::Escape($pairName)) }
     $pairText = (wezterm cli get-text --pane-id $leftPane | Out-String)
-    $pairMatch = [regex]::Match($pairText, '(?m)^│(?:> |  )([a-z0-9])\s+' + [regex]::Escape($pairName))
+    $pairMatch = [regex]::Match($pairText, '(?m)^│(?:> |  )([a-z0-9])[^\r\n]*?' + [regex]::Escape($pairName))
     if ($pairMatch.Success) { wezterm cli send-text --pane-id $leftPane --no-paste $pairMatch.Groups[1].Value }
     Test-Step 'Alt+B: 削除の確認を表示する' { (wezterm cli get-text --pane-id $leftPane) -match '削除' }
     wezterm cli send-text --pane-id $leftPane --no-paste 'y'
     Test-Step 'Alt+B: 確認した組を削除する' { -not (Test-Path -LiteralPath $pairFile) }
     $driveRoot = [IO.Path]::GetPathRoot($L)
-    $drivePattern = '(?im)^│> ' + [regex]::Escape($driveRoot.Substring(0, 1)) + '\s+' + [regex]::Escape($driveRoot)
+    $drivePattern = '(?im)^│> ' + [regex]::Escape($driveRoot.Substring(0, 1)) + '[^\r\n]*?' + [regex]::Escape($driveRoot)
     Send-Emit $left plugin, yazipane, drives
     Test-Step 'Alt+D: ドライブの一覧を左寄せで表示する' { (wezterm cli get-text --pane-id $leftPane) -match $drivePattern }
     if ($results[-1].Result -eq 'NG') { wezterm cli get-text --pane-id $leftPane }

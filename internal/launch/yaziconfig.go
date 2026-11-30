@@ -118,11 +118,18 @@ func syncPassthroughDirs(dst, user string) error {
 	for _, name := range passthroughDirs {
 		src := filepath.Join(user, name)
 		outDir := filepath.Join(dst, name)
-		if info, err := os.Stat(src); err == nil && info.IsDir() {
+		info, err := os.Stat(src)
+		if err == nil {
+			if !info.IsDir() {
+				return fmt.Errorf("フォルダではありません: %s", src)
+			}
 			if err := common.SyncDir(src, outDir); err != nil {
 				return err
 			}
-		} else if info, err := os.Stat(outDir); err == nil && info.IsDir() {
+		} else {
+			if !missingPath(src, err) {
+				return err
+			}
 			if err := os.RemoveAll(outDir); err != nil {
 				return err
 			}
@@ -141,10 +148,24 @@ func syncPassthroughFiles(dst, user string) error {
 				return err
 			}
 		} else {
-			_ = os.Remove(outFile)
+			if !missingPath(src, err) {
+				return err
+			}
+			if err := os.Remove(outFile); err != nil && !os.IsNotExist(err) {
+				return err
+			}
 		}
 	}
 	return nil
+}
+
+// missingPath はリンク先だけが無い場合を除き、パス自体が存在しないかを返す。
+func missingPath(path string, err error) bool {
+	if !os.IsNotExist(err) {
+		return false
+	}
+	_, err = os.Lstat(path)
+	return os.IsNotExist(err)
 }
 
 // buildInitLua は yazipane の初期化を先に行い、その後にユーザーの init.lua を続けたものを書き出す。
@@ -158,6 +179,8 @@ func buildInitLua(dst, user string, assets fs.FS) error {
 	if data, err := os.ReadFile(userInit); err == nil {
 		init += fmt.Sprintf("\n-- ===== %s =====\n", userInit)
 		init += string(data)
+	} else if !missingPath(userInit, err) {
+		return err
 	}
 	return common.WriteIfChanged(filepath.Join(dst, "init.lua"), []byte(init))
 }
@@ -199,9 +222,28 @@ func buildPlugins(dst, user string, assets fs.FS) error {
 	}
 
 	userPlugins := filepath.Join(user, "plugins")
-	if entries, err := os.ReadDir(userPlugins); err == nil {
+	entries, err := os.ReadDir(userPlugins)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			return err
+		}
+		if _, statErr := os.Lstat(userPlugins); statErr == nil || !os.IsNotExist(statErr) {
+			return err
+		}
+	}
+	if err == nil {
 		for _, e := range entries {
-			if !e.IsDir() || slices.ContainsFunc(ownPlugins, func(p string) bool { return strings.EqualFold(p, e.Name()) }) {
+			if slices.ContainsFunc(ownPlugins, func(p string) bool { return strings.EqualFold(p, e.Name()) }) {
+				continue
+			}
+			info, err := os.Stat(filepath.Join(userPlugins, e.Name()))
+			if err != nil {
+				if os.IsNotExist(err) && e.Type()&os.ModeSymlink != 0 {
+					continue
+				}
+				return err
+			}
+			if !info.IsDir() {
 				continue
 			}
 			keep[strings.ToLower(e.Name())] = struct{}{}
@@ -215,7 +257,7 @@ func buildPlugins(dst, user string, assets fs.FS) error {
 	}
 
 	// ユーザー側で削除されたプラグインを消す
-	entries, err := os.ReadDir(plugins)
+	entries, err = os.ReadDir(plugins)
 	if err != nil {
 		return err
 	}

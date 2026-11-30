@@ -51,7 +51,7 @@ tasks:
   lint:
     desc: 書式と静的チェック（Go は gofmt / go vet、Lua は lua-language-server で）
     cmds:
-      - gofmt -l .
+      - pwsh -NoProfile -File tools/gofmt-check.ps1
       # unsafeptr は COM の vtable 呼び出しなど Win32 相互運用で広く使う手法に対して必ず出るため無効化する
       # （internal/interop の doc コメント、AGENTS.md 参照）
       - go vet -unsafeptr=false ./...

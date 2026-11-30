@@ -149,6 +149,8 @@ test("起動時: 左右の yazi に互いのクライアント ID と設定の�
 	eq(table.concat(r.args, " "), "yazi.exe --client-id 12 C:\\R", "右の yazi")
 	eq(l.set_environment_variables.YAZIPANE_PEER, "12", "左の相手")
 	eq(r.set_environment_variables.YAZIPANE_PEER, "11", "右の相手")
+	eq(l.set_environment_variables.YAZIPANE_PANE_ID, "11", "左の識別子")
+	eq(r.set_environment_variables.YAZIPANE_PANE_ID, "12", "右の識別子")
 	eq(l.set_environment_variables.YAZIPANE_SIDE, "left", "左")
 	eq(l.set_environment_variables.YAZIPANE_YA, "ya.exe", "フォーカス通知の可否")
 	-- WezTerm がレジストリの値で上書きするので、別名で受け取って詰め替える
@@ -300,7 +302,7 @@ test("定期的な確認: ペインの画面上の位置をファイルに書き
 	local writes = {}
 	local real_open = io.open
 	io.open = function(path, mode)
-		if path:match("\\pane%-%a+%.txt$") then
+		if path:match("\\pane%-%d+%.txt$") then
 			return {
 				write = function(_, ...) writes[#writes + 1] = { path = path, content = table.concat({ ... }) } end,
 				close = function() end,
@@ -315,7 +317,8 @@ test("定期的な確認: ペインの画面上の位置をファイルに書き
 	assert(ok1 and ok2, tostring(err2))
 	eq(first_count, 2, "左右それぞれ 1 回ずつ書く")
 	eq(#writes, 2, "変わっていなければ 2 回目は書き直さない")
-	eq(writes[1].path, "C:\\state\\pane-left.txt", "左のファイル名")
+	eq(writes[1].path, "C:\\state\\pane-11.txt", "左のファイル名")
+	eq(writes[2].path, "C:\\state\\pane-12.txt", "右のファイル名")
 	eq(writes[1].content, "0 0 40 30 400 600 10 10\n", "セル幅 10px・高さ 20px と、既定の余白（左右 1 セル・上下 0.5 セル）")
 end)
 
@@ -325,7 +328,7 @@ test("定期的な確認: STATE_DIR が無ければ書かない", function()
 	local wrote = false
 	local real_open = io.open
 	io.open = function(path, mode)
-		if path:match("\\pane%-%a+%.txt$") then
+		if path:match("\\pane%-%d+%.txt$") then
 			wrote = true
 		end
 		return real_open(path, mode)
@@ -334,6 +337,24 @@ test("定期的な確認: STATE_DIR が無ければ書かない", function()
 	io.open = real_open
 	assert(ok)
 	eq(wrote, false, "書かない")
+end)
+
+test("ペイン位置: 書き込みに失敗したら次の確認で再試行する", function()
+	local ctx = load { env = { YAZIPANE_STATE_DIR = "C:\\state" } }
+	ctx.panes()
+	local real_open, attempts = io.open, 0
+	io.open = function(path, mode)
+		if path:match("\\pane%-%d+%.txt$") then
+			attempts = attempts + 1
+			if attempts <= 2 then return nil end
+			return { write = function() end, close = function() end }
+		end
+		return real_open(path, mode)
+	end
+	local ok, err = pcall(function() ctx.update() ctx.update() end)
+	io.open = real_open
+	assert(ok, tostring(err))
+	eq(attempts, 4, "左右の書き込みを再試行")
 end)
 
 -- ---- 定期的な確認のタイマー ----

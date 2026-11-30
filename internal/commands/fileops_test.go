@@ -247,20 +247,20 @@ func TestFileOps_全件移動した場合だけクリップボードを消す(t 
 	}
 }
 
-func TestFileOps_先の操作でできたものがあれば後の失敗は失敗の件数に数えて続ける(t *testing.T) {
+func TestFileOps_先の操作でできたものがあれば後の失敗は途中失敗にする(t *testing.T) {
 	// 1 回目で 2 件できた後、3 件を渡した 2 回目が件数なしで失敗した（パスを解決できない など）
 	total, stop := addResults(OpResult{Code: opDone, Succeeded: 2}, OpResult{Code: opFailed}, 3)
 
-	want := OpResult{Code: opDone, Succeeded: 2, Errors: 3}
-	if total != want || stop {
-		t.Fatalf("got (%+v, %v), want (%+v, false)", total, stop, want)
+	want := OpResult{Code: opPartial, Succeeded: 2, Errors: 3}
+	if total != want || !stop {
+		t.Fatalf("got (%+v, %v), want (%+v, true)", total, stop, want)
 	}
 }
 
 func TestFileOps_失敗の件数は進み具合の通知で数えた分と重ねない(t *testing.T) {
 	total, _ := addResults(OpResult{Code: opDone, Succeeded: 1}, OpResult{Code: opFailed, Errors: 2}, 3)
 
-	want := OpResult{Code: opDone, Succeeded: 1, Errors: 3}
+	want := OpResult{Code: opPartial, Succeeded: 1, Errors: 3}
 	if total != want {
 		t.Fatalf("got %+v, want %+v", total, want)
 	}
@@ -278,6 +278,18 @@ func TestFileOps_取り消されたら件数を足して止める(t *testing.T) 
 	total, stop := addResults(OpResult{Code: opDone, Succeeded: 2}, OpResult{Code: opAborted, Succeeded: 1}, 3)
 
 	want := OpResult{Code: opAborted, Succeeded: 3}
+	if total != want || !stop {
+		t.Fatalf("got (%+v, %v), want (%+v, true)", total, stop, want)
+	}
+}
+
+func TestFileOps_途中の失敗は未処理を数えて中断する(t *testing.T) {
+	batch := operationResult(-1, false, 4, 1, 1, 1)
+	want := OpResult{Code: opPartial, Succeeded: 1, Skipped: 1, Errors: 2}
+	if batch != want {
+		t.Fatalf("got %+v, want %+v", batch, want)
+	}
+	total, stop := addResults(OpResult{Code: opDone}, batch, 4)
 	if total != want || !stop {
 		t.Fatalf("got (%+v, %v), want (%+v, true)", total, stop, want)
 	}

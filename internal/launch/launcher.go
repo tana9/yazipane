@@ -205,11 +205,11 @@ func generateConfig(baseDir, yaziDir, userYazi string, assets fs.FS) ([]string, 
 	if err != nil {
 		return nil, err
 	}
-	if err := common.WriteIfChanged(filepath.Join(baseDir, "wezterm.lua"), weztermLua); err != nil {
-		return nil, common.Errorf("設定の生成に失敗しました:\n%s", err.Error())
-	}
 	var warnings []string
 	if err := Build(yaziDir, userYazi, assets, &warnings); err != nil {
+		return nil, common.Errorf("設定の生成に失敗しました:\n%s", err.Error())
+	}
+	if err := common.WriteIfChanged(filepath.Join(baseDir, "wezterm.lua"), weztermLua); err != nil {
 		return nil, common.Errorf("設定の生成に失敗しました:\n%s", err.Error())
 	}
 	for _, w := range warnings {
@@ -312,6 +312,8 @@ func startAndWait(cmd *exec.Cmd, instances *Instances, id uint64, baseDir string
 		return err
 	}
 	defer RemoveInstance(record)
+	defer os.Remove(filepath.Join(baseDir, fmt.Sprintf("pane-%d.txt", id)))
+	defer os.Remove(filepath.Join(baseDir, fmt.Sprintf("pane-%d.txt", id+1)))
 
 	ApplyIconAndWait(cmd, baseDir, restore, hasRestore)
 	return nil

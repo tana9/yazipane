@@ -8,6 +8,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/zzl/go-win32api/v2/win32"
 	"golang.org/x/sys/windows"
 
 	"github.com/tana9/yazipane/internal/common"
@@ -64,8 +65,8 @@ type propertyKey struct {
 type propVariant struct {
 	vt uint16
 	_  [6]byte
-	p  uintptr
-	_  [8]byte
+	p  *uint16
+	_  [16 - unsafe.Sizeof(uintptr(0))]byte
 }
 
 // ApplyIconAndWait は wezterm のウィンドウを待ってアイコンと AppUserModelID を設定し、
@@ -240,7 +241,7 @@ func setAppUserModelID(hwnd uintptr) {
 	setPropString(store, pkeyAppUserModelRelaunchCommand, fmt.Sprintf("\"%s\"", exe))
 	setPropString(store, pkeyAppUserModelRelaunchIconResource, fmt.Sprintf("%s,0", exe))
 	setPropString(store, pkeyAppUserModelRelaunchDisplayNameResource, "yazipane")
-	interop.Call(store, 7) // Commit
+	(*win32.IPropertyStore)(store).Commit()
 }
 
 func setPropString(store unsafe.Pointer, key propertyKey, value string) {
@@ -248,11 +249,10 @@ func setPropString(store unsafe.Pointer, key propertyKey, value string) {
 	if err != nil {
 		return
 	}
-	pv := propVariant{vt: vtLPWSTR, p: uintptr(unsafe.Pointer(p))}
+	pv := propVariant{vt: vtLPWSTR, p: p}
 	// IPropertyStore::SetValue (vtable 6)。値はコピーされるので、呼び出し後に解放してよい
-	hr := interop.HRESULT(store, 6, uintptr(unsafe.Pointer(&key)), uintptr(unsafe.Pointer(&pv)))
-	runtime.KeepAlive(p)
-	if hr < 0 {
+	hr := (*win32.IPropertyStore)(store).SetValue((*win32.PROPERTYKEY)(unsafe.Pointer(&key)), (*win32.PROPVARIANT)(unsafe.Pointer(&pv)))
+	if int32(hr) < 0 {
 		common.Write(fmt.Sprintf("window icon: SetValue failed 0x%08X", uint32(hr)))
 	}
 }

@@ -52,10 +52,30 @@ func (i *Instances) Add(leftID, rightID uint64, weztermPID int) (string, error) 
 	}
 	file := filepath.Join(i.dir, fmt.Sprintf("%d.txt", os.Getpid()))
 	content := fmt.Sprintf("%d\n%d\n%d\n", leftID, rightID, weztermPID)
-	if err := os.WriteFile(file, []byte(content), 0o666); err != nil {
+	if err := publishInstance(file, content); err != nil {
 		return "", err
 	}
 	return file, nil
+}
+
+// publishInstance は完成した記録をリネームで公開する。
+func publishInstance(file, content string) error {
+	tmp, err := os.CreateTemp(filepath.Dir(file), "instance-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.WriteString(content); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp.Name(), file); err != nil {
+		return err
+	}
+	return nil
 }
 
 // RemoveInstance は記録ファイルを消す。無ければ何もしない。
@@ -152,24 +172,28 @@ func isWezterm(pid int) bool {
 // 前面に出して true を返す。ここで false にして呼び出し側に新しいウィンドウを起動させると、
 // 既にどちらかのペインだけ移動済みの状態と合わせて 2 つの食い違うウィンドウになってしまうため。
 func Reuse(entry InstanceEntry, ya, left, right string) bool {
+	return reuse(entry, ya, left, right, emitCd, mainWindowHandle, isIconic, func(hwnd uintptr) { showWindow(hwnd, swRestore) }, func(hwnd uintptr) { interop.SetForegroundWindow(hwnd) })
+}
+
+func reuse(entry InstanceEntry, ya, left, right string, emit func(string, uint64, string) bool, find func(int) uintptr, iconic func(uintptr) bool, restore, focus func(uintptr)) bool {
 	if (left != "" || right != "") && ya == "" {
 		return false
 	}
 	if left != "" {
-		emitCd(ya, entry.LeftID, left)
+		emit(ya, entry.LeftID, left)
 	}
 	if right != "" {
-		emitCd(ya, entry.RightID, right)
+		emit(ya, entry.RightID, right)
 	}
 
-	hwnd := mainWindowHandle(entry.WeztermPID)
+	hwnd := find(entry.WeztermPID)
 	if hwnd == 0 {
 		return false
 	}
-	if isIconic(hwnd) {
-		showWindow(hwnd, swRestore)
+	if iconic(hwnd) {
+		restore(hwnd)
 	}
-	interop.SetForegroundWindow(hwnd)
+	focus(hwnd)
 	return true
 }
 

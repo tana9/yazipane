@@ -100,7 +100,11 @@ func clearClipboard(sequence uint32) {
 		return
 	}
 	defer procCloseClipboard.Call()
-	if seq, _, _ := procGetClipboardSequenceNumber.Call(); uint32(seq) == sequence {
+	if seq, _, _ := procGetClipboardSequenceNumber.Call(); clipboardUnchanged(sequence, uint32(seq)) {
 		procEmptyClipboard.Call()
 	}
+}
+
+func clipboardUnchanged(original, current uint32) bool {
+	return original != 0 && original == current
 }

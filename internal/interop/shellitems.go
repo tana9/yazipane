@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"unsafe"
 
+	"github.com/zzl/go-win32api/v2/win32"
 	"golang.org/x/sys/windows"
 )
 
@@ -79,15 +81,11 @@ func ParseShellItems(paths []string) (*ShellItems, error) {
 // 呼び出し側で Release する。
 func (items *ShellItems) GetUIObject(hwnd uintptr, iid windows.GUID) (unsafe.Pointer, error) {
 	var result unsafe.Pointer
-	hr := HRESULT(items.folder, 10,
-		hwnd,
-		uintptr(len(items.children)),
-		uintptr(unsafe.Pointer(&items.children[0])),
-		uintptr(unsafe.Pointer(&iid)),
-		0,
-		uintptr(unsafe.Pointer(&result)),
-	)
-	if err := Check(hr); err != nil {
+	iidWin32 := syscall.GUID(iid)
+	hr := (*win32.IShellFolder)(items.folder).GetUIObjectOf(
+		win32.HWND(hwnd), uint32(len(items.children)), (**win32.ITEMIDLIST)(unsafe.Pointer(&items.children[0])),
+		&iidWin32, nil, unsafe.Pointer(&result))
+	if err := Check(int32(hr)); err != nil {
 		return nil, err
 	}
 	return result, nil

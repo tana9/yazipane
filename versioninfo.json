@@ -3,13 +3,13 @@
 		"FileVersion": {
 			"Major": 0,
 			"Minor": 1,
-			"Patch": 0,
+			"Patch": 1,
 			"Build": 0
 		},
 		"ProductVersion": {
 			"Major": 0,
 			"Minor": 1,
-			"Patch": 0,
+			"Patch": 1,
 			"Build": 0
 		},
 		"FileFlagsMask": "3f",
@@ -21,12 +21,12 @@
 	"StringFileInfo": {
 		"CompanyName": "tana9",
 		"FileDescription": "WezTerm 上で yazi を 2 画面で使うランチャー",
-		"FileVersion": "0.1.0",
+		"FileVersion": "0.1.1",
 		"InternalName": "yazipane",
 		"LegalCopyright": "tana9",
 		"OriginalFilename": "yazipane.exe",
 		"ProductName": "yazipane",
-		"ProductVersion": "0.1.0"
+		"ProductVersion": "0.1.1"
 	},
 	"VarFileInfo": {
 		"Translation": {

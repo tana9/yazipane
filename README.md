@@ -8,6 +8,7 @@ WezTerm 上で [yazi](https://github.com/sxyazi/yazi) を左右 2 画面に並�
 - [yazi](https://yazi-rs.github.io/)（`yazi.exe` が PATH 上にあること）
 
 動作を確認した組み合わせは Windows 上の yazi `26.9.1` と WezTerm `20240203-110809-5046fc22`。ほかの版では yazi の内部 UI や WezTerm の動作が異なる場合がある。
+Windows API の定義に使う go-win32api は 64-bit のみを公式のサポート・テスト対象としている。
 
 ## ビルド
 
@@ -19,6 +20,7 @@ go build -ldflags="-H=windowsgui -s -w" -o bin/yazipane.exe .
 
 テストは `task test`。Go の単体テスト（`go test ./...`）に加えて、yazi のプラグインのテスト
 （`lua/plugin_test.lua`。yazi の API を偽物に差し替えて操作ごとの動きを確かめる。`lua` が必要: `scoop install lua`）も実行する。
+Go のテストでは一時フォルダに exe をビルドし、サブコマンドの出力と終了コードも確認する。
 
 GitHub Actions の CI は push とプルリクエストで Windows 上の Go / Lua テスト、書式・静的チェック、ビルド確認を実行する。WezTerm を開くスモークテストと手動操作の確認は含まない。
 
@@ -143,7 +145,7 @@ yazipane --unregister    # 上で追加したメニューを消す
 - ドラッグは、ファイルの行の上でボタンを押して始めたときだけ。
 - 右クリックした項目が選択に含まれていれば選択全体、含まれていなければ選択を解除してその項目だけが対象になる（エクスプローラーと同じ）。
 - メニューの「名前の変更」はエクスプローラーの外では動かないため、yazi の名前変更（`r` と同じ）になる。
-- `Shift+F10` のときは、カーソル位置のファイルの上にメニューを表示する（直前のマウス操作と WezTerm のペインの大きさから計算する。分からなければ今のマウス位置になる）。
+- `Shift+F10` のときは、カーソル位置のファイルの上にメニューを表示する（WezTerm が記録したそのウィンドウのペイン位置から計算する。分からなければ今のマウス位置になる）。
 - Windows のメニューは 1 つのフォルダの中身にしか出せないため、別のフォルダにある選択項目は対象外になる（件数を通知する）。
 - 1 画面のときの `Alt+P` は表示中のペインだけを切り替える。
 
@@ -215,7 +217,7 @@ WezTerm 側のキー（`Ctrl+Tab` など）は yazi のヘルプには表示さ�
 - ソースは `main.go`（引数の振り分け。yazi のプラグインから呼ばれるサブコマンドか、ランチャーか）と `internal/` 以下:
   - `launch/`: ランチャー（`launcher.go` 起動処理、`yaziconfig.go` 設定の合成、`windowicon.go` / `windowplacement.go` ウィンドウのアイコンと位置、`instances.go` `--reuse` 用の記録）
   - `commands/`: プラグインから呼ばれるサブコマンド（右クリックメニュー、クリップボード、ドラッグ、コピー / 移動、ドライブ、フォルダの組、エクスプローラー）
-  - `interop/`: Win32 / COM の共通部品（vtable を直接呼ぶ `com.go`、`shellitems.go`、`ownerwindow.go`）
+  - `interop/`: Win32 / COM の共通部品（型付き COM 呼び出しの補助 `com.go`、`shellitems.go`、`ownerwindow.go`）
   - `common/`: 補助（ファイル操作、ログ）
 - WezTerm を `--config-file` 付きの新しいプロセスとして起動し、2 つの yazi を別々の `--client-id` で起動する。
 - WezTerm の設定は、普段の設定（`WEZTERM_CONFIG_FILE`、`~/.config/wezterm/wezterm.lua`、`~/.wezterm.lua` の順に探す）を読み込んだうえで、
@@ -227,7 +229,9 @@ WezTerm 側のキー（`Ctrl+Tab` など）は yazi のヘルプには表示さ�
     また、普段の設定を読み込む分だけ起動が 1〜2 秒遅くなる。
 - yazi の設定は、起動のたびに普段の設定（`YAZI_CONFIG_HOME`、未設定なら `%APPDATA%\yazi\config`）を土台にして
   `%LOCALAPPDATA%\yazipane\yazi` に組み立て直し、`YAZI_CONFIG_HOME` でそちらを使わせる。普段の設定ファイル自体は変更しない。
+  個々のファイルは一時ファイルから置き換える。生成中にエラーが起きた場合、それまでに更新されたファイルは残る。
   - `plugins/` `flavors/` `vfs.toml` `package.toml`: そのままコピー（プラグインには yazipane 用のものを追加）
+    ディレクトリへのシンボリックリンクはリンク先の内容をコピーし、循環するリンクはエラーにする。
   - `init.lua`: yazipane の初期化の後ろに普段の `init.lua` を連結
   - `yazi.toml` `keymap.toml` `theme.toml`: `assets/yazi/` の内容を TOML として重ねる。キー一覧は狭いペインでも読みやすいよう 1 列にする。
     （テーブルは再帰マージ、`prepend_*` は先頭に連結、`append_*` は末尾に連結、それ以外は上書き）
@@ -236,8 +240,10 @@ WezTerm 側のキー（`Ctrl+Tab` など）は yazi のヘルプには表示さ�
 - 2 つの yazi はプラグイン `yazipane.yazi` が DDS（`ps.pub_to` / `ps.sub_remote`）で互いのカレントディレクトリを通知し合う。
   候補一覧は `yazipane-picker.yazi`、フォルダの組の操作は `yazipane-pairs.yazi`、比較一覧は `yazipane-report.yazi` に分ける。
   反対ペインへのコピー/移動は、相手のディレクトリを問い合わせてから `yazipane.exe --transfer` が
-  Windows のファイル操作（`IFileOperation`）で行う。相手から応答がなければ操作を中止する。`Ctrl+V` の貼り付け（`--paste`）も同じ。
+  Windows のファイル操作（`IFileOperation`、go-win32api の型付き API）で行う。相手から応答がなければ操作を中止する。`Ctrl+V` の貼り付け（`--paste`）も同じ。
+  問い合わせごとの識別子で応答を照合し、以前の通知を転送先に使わない。
   項目ごとの結果を受け取り、「2 件をコピーしました（1 件はスキップ）」のように通知する。
+  途中で失敗した場合は完了件数と失敗・未処理の件数を通知し、選択を残す。比較で情報を取得できなかった項目やリンク先の無いリンクはコピー候補にしない。
   - 260 文字を超えるパスを含むフォルダは、エクスプローラーと同じく途中で中止になる。
 
 ## ライセンス

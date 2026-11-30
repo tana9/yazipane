@@ -174,7 +174,11 @@ func freeGlobal(h uintptr) {
 // 既定が「移動」になり、意図せず移動してしまうため）。
 // 終了コード: 0 = ドロップされた / 1 = エラー / 3 = 既にボタンが離されていた / 4 = キャンセル
 func Drag(paths []string) int {
-	defer interop.OleSession()()
+	endOLE, err := interop.OleSession()
+	if err != nil {
+		return writeCommandErr(err)
+	}
+	defer endOLE()
 
 	items, err := interop.ParseShellItems(paths)
 	if err != nil {

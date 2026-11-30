@@ -46,8 +46,8 @@ jobs:
       - name: Go の書式
         shell: pwsh
         run: |
-          $files = gofmt -l .
-          if ($files) { Write-Host ($files -join "`n"); throw 'gofmt -l で書式の崩れが見つかりました（gofmt -w . で直してください）' }
+          ./tools/gofmt-check.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Go の静的チェック
         run: go vet -unsafeptr=false ./...
       - name: Lua の静的チェック

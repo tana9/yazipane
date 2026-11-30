@@ -2,7 +2,8 @@
 //
 // vtable やポインタ引数を uintptr に変換して syscall 経由で渡すコードが多く、
 // go vet の unsafeptr 警告が出るが、x/sys/windows の LazyProc.Call も同じ手法を使っており、
-// 参照する Go の値は呼び出しの間ローカル変数として生き続けるため実害は無い。
+// Go のメモリを参照する引数は syscall.SyscallN の引数式で uintptr に変換し、
+// コンパイラが呼び出し中の参照と移動を管理できるようにする。構造体内のポインタも Go のポインタ型で保持する。
 package interop
 
 import (
@@ -71,14 +72,17 @@ func OleUninitialize() {
 
 // OleSession は、シェルの COM（IFileOperation 等）が要求する STA のスレッド親和性を満たすため
 // 呼び出し元のゴルーチンを今の OS スレッドに固定してから OleInitialize を呼ぶ。
-// 後始末（OleUninitialize とスレッドの固定解除）の関数を返す（呼び出し側で defer OleSession()() のように使う）。
-func OleSession() func() {
+// 初期化に成功したときは後始末の関数を返す。
+func OleSession() (func(), error) {
 	runtime.LockOSThread()
-	_ = OleInitialize()
+	if err := OleInitialize(); err != nil {
+		runtime.UnlockOSThread()
+		return nil, err
+	}
 	return func() {
 		OleUninitialize()
 		runtime.UnlockOSThread()
-	}
+	}, nil
 }
 
 // SHParseDisplayName はパス文字列を PIDL に変換し、HRESULT を返す。

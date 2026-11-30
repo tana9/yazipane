@@ -25,8 +25,9 @@ local function load(opts)
 		notify = function(t) ctx.notes[#ctx.notes + 1] = t.level .. ":" .. t.content end,
 		emit = function(name, args) ctx.emits[#ctx.emits + 1] = { name = name, args = args } end,
 		sleep = function()
-			if ctx.state.peer_cwd and ctx.remote["yazipane-cwd"] and not opts.no_peer_response then
-				ctx.remote["yazipane-cwd"](ctx.state.peer_cwd)
+			if opts.on_sleep then opts.on_sleep(ctx) end
+			if ctx.state.peer_cwd and ctx.remote["yazipane-response"] and not opts.no_peer_response then
+				ctx.remote["yazipane-response"]({ id = ctx.state.peer_request, cwd = ctx.state.peer_cwd })
 			end
 		end,
 		confirm = function() return opts.confirm ~= false end,
@@ -38,7 +39,10 @@ local function load(opts)
 		end,
 	}
 	ps = {
-		pub_to = function(peer, kind, value) ctx.pubs[#ctx.pubs + 1] = { peer = peer, kind = kind, value = value } end,
+		pub_to = function(peer, kind, value)
+			ctx.pubs[#ctx.pubs + 1] = { peer = peer, kind = kind, value = value }
+			if opts.send then opts.send(ctx, peer, kind, value) end
+		end,
 		sub = function(kind, f) ctx.subs[kind] = f end,
 		sub_remote = function(kind, f) ctx.remote[kind] = f end,
 	}
@@ -77,6 +81,7 @@ local function load(opts)
 		for _, f in ipairs(files or {}) do
 			if f.name:lower() == name:lower() then return f.cha end
 		end
+		return nil, { kind = "NotFound" }
 	end
 	fs = {
 		read_dir = function(path, options)
@@ -84,9 +89,9 @@ local function load(opts)
 			if tostring(path) == (opts.cwd or "C:\\work") then return opts.files or {} end
 			return opts.peer_files or {}
 		end,
-		cha = function(path)
+		cha = function(path, follow)
 			local p = tostring(path)
-			if opts.cha then return opts.cha(p) end
+			if opts.cha then return opts.cha(p, follow) end
 			if p == (opts.cwd or "C:\\work") or p == peer_cwd then
 				if not opts.missing_folder then return { is_dir = true } end
 				return nil
@@ -140,8 +145,19 @@ local function load(opts)
 	os.getenv = getenv
 
 	ctx.M = M
+	local globals = {}
+	local names = { "ya", "ps", "cx", "rt", "ui", "Status", "Modal", "fs", "Url", "Command" }
+	for _, name in ipairs(names) do globals[name] = _G[name] end
+	function ctx.with_context(f)
+		local saved = {}
+		for _, name in ipairs(names) do saved[name], _G[name] = _G[name], globals[name] end
+		local ok, result = pcall(f)
+		for _, name in ipairs(names) do _G[name] = saved[name] end
+		if not ok then error(result) end
+		return result
+	end
 	function ctx.run(action)
-		M.entry(ctx.state, { args = { action } })
+		return ctx.with_context(function() M.entry(ctx.state, { args = { action } }) end)
 	end
 	function ctx.emitted(name)
 		local list = {}
@@ -279,6 +295,13 @@ test("F5: 途中で取り消されたら（終了コード 4）中止を通知�
 	ctx.run("copy-now")
 	eq(ctx.notes[1], "warn:反対ペインへコピーを中止しました（0 件は完了）")
 	eq(#ctx.emitted("escape"), 0, "選択の解除")
+end)
+
+test("F5: 途中で失敗したら件数を通知し選択を残す", function()
+	local ctx = yazipane { hovered = file("a.txt"), output = { code = 6, stdout = "1 0 2" } }
+	ctx.run("copy-now")
+	eq(ctx.notes[1], "error:反対ペインへコピーは途中で失敗しました（1 件は完了）（2 件は失敗）")
+	eq(#ctx.emitted("escape"), 0)
 end)
 
 test("F5: スキップ・失敗した件数も通知する", function()
@@ -479,6 +502,29 @@ test("Alt+C: 情報を取得できない項目を同じと判断しない", func
 	} }
 	ctx.run("compare")
 	assert(table.concat(ctx.report, "\n"):find("情報を取得できない  unknown.txt", 1, true))
+end)
+
+test("Alt+C: 情報取得エラーを存在しない項目として選択しない", function()
+	local ctx = yazipane { files = { file("blocked.txt", 10) }, peer_files = {},
+		cha = function(path)
+			if path == "C:\\work" or path == "C:\\peer" then return { is_dir = true } end
+			return nil, { kind = "PermissionDenied" }
+		end }
+	ctx.run("compare")
+	assert(table.concat(ctx.report, "\n"):find("情報を取得できない  blocked.txt", 1, true))
+	eq(#ctx.emitted("toggle"), 0)
+end)
+
+test("Alt+C: リンク先が無い項目を存在しないものとして選択しない", function()
+	local ctx = yazipane { files = { file("broken.txt", 10) }, peer_files = {},
+		cha = function(path, follow)
+			if path == "C:\\work" or path == "C:\\peer" then return { is_dir = true } end
+			if path == "C:\\peer\\broken.txt" and not follow then return { is_symlink = true } end
+			return nil, { kind = "NotFound" }
+		end }
+	ctx.run("compare")
+	assert(table.concat(ctx.report, "\n"):find("情報を取得できない  broken.txt", 1, true))
+	eq(#ctx.emitted("toggle"), 0)
 end)
 
 test("Alt+C: Unicode の大文字小文字違いを同じ名前として照合する", function()
@@ -811,6 +857,42 @@ test("起動時: 反対ペインに今のフォルダを知らせ、問い合わ
 	local ctx = yazipane()
 	eq(pubs(ctx, "yazipane-cwd")[1].value, "C:\\work", "今のフォルダ")
 	eq(#pubs(ctx, "yazipane-hello"), 1, "問い合わせ")
+end)
+
+test("古い通知と別の問い合わせへの応答は転送先に使わない", function()
+	local ctx = yazipane { no_peer_response = true, hovered = file("a.txt"), on_sleep = function(c)
+		c.remote["yazipane-cwd"]("C:\\old")
+		c.remote["yazipane-response"]({ id = c.state.peer_request - 1, cwd = "C:\\old" })
+	end }
+	ctx.run("copy-now")
+	eq(#ctx.commands, 0, "古いパスで実行しない")
+	eq(ctx.notes[#ctx.notes], "error:反対ペインの場所が分かりません")
+end)
+
+test("2 ペイン: 古い応答の後に今回の応答を配送する", function()
+	local queue, panes = {}, {}
+	local function send(sender, peer, kind, value)
+		queue[#queue + 1] = { peer = peer, kind = kind, value = value }
+	end
+	local function deliver(message)
+		local pane = panes[message.peer]
+		local callback = pane and pane.remote[message.kind]
+		if callback then pane.with_context(function() callback(message.value) end) end
+	end
+	local function sleep(c)
+		if not c.injected then
+			c.injected = true
+			deliver({ peer = 1, kind = "yazipane-response", value = { id = c.state.peer_request - 1, cwd = "C:\\old" } })
+		end
+		while #queue > 0 do deliver(table.remove(queue, 1)) end
+	end
+	panes[1] = load { cwd = "C:\\work", hovered = file("a.txt"), no_peer_response = true, send = send, on_sleep = sleep,
+		env = { YAZIPANE_EXE = "yazipane.exe", YAZIPANE_PEER = "2", YAZIPANE_SIDE = "left" } }
+	panes[2] = load { cwd = "D:\\new", no_peer_response = true, send = send,
+		env = { YAZIPANE_EXE = "yazipane.exe", YAZIPANE_PEER = "1", YAZIPANE_SIDE = "right" } }
+	queue = {}
+	panes[1].run("copy-now")
+	eq(panes[1].commands[2], "--transfer copy D:\\new C:\\work\\a.txt", "今回の応答を使う")
 end)
 
 -- ---- Alt+C の一覧（yazipane-report） ----

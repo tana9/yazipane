@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unsafe"
 
+	"github.com/zzl/go-win32api/v2/win32"
 	"golang.org/x/sys/windows"
 
 	"github.com/tana9/yazipane/internal/common"
@@ -30,7 +31,7 @@ var (
 	sinkSkipped   int
 	sinkErrors    int
 
-	sinkVtable      [19]uintptr
+	sinkVtable      win32.IFileOperationProgressSinkVtbl
 	sinkObj         [1]uintptr
 	sinkInitialized bool
 )
@@ -83,26 +84,26 @@ func longPathName(path string) (string, bool) {
 // ensureSinkPointer は進み具合の通知を受け取る COM のオブジェクト（IFileOperation::Advise に渡す）。
 func ensureSinkPointer() unsafe.Pointer {
 	if !sinkInitialized {
-		sinkVtable[0] = windows.NewCallback(sinkQueryInterface)
-		sinkVtable[1] = windows.NewCallback(sinkAddRef)
-		sinkVtable[2] = windows.NewCallback(sinkRelease)
-		sinkVtable[3] = windows.NewCallback(sinkOk)            // StartOperations
-		sinkVtable[4] = windows.NewCallback(sinkOkHr)          // FinishOperations
-		sinkVtable[5] = windows.NewCallback(sinkPreRename)     // PreRenameItem
-		sinkVtable[6] = windows.NewCallback(sinkPostRename)    // PostRenameItem
-		sinkVtable[7] = windows.NewCallback(sinkPreTransfer)   // PreMoveItem
-		sinkVtable[8] = windows.NewCallback(sinkPostTransfer)  // PostMoveItem
-		sinkVtable[9] = windows.NewCallback(sinkPreTransfer)   // PreCopyItem
-		sinkVtable[10] = windows.NewCallback(sinkPostTransfer) // PostCopyItem
-		sinkVtable[11] = windows.NewCallback(sinkPreDelete)    // PreDeleteItem
-		sinkVtable[12] = windows.NewCallback(sinkPostDelete)   // PostDeleteItem
-		sinkVtable[13] = windows.NewCallback(sinkPreRename)    // PreNewItem
-		sinkVtable[14] = windows.NewCallback(sinkPostNew)      // PostNewItem
-		sinkVtable[15] = windows.NewCallback(sinkUpdateProgress)
-		sinkVtable[16] = windows.NewCallback(sinkOk) // ResetTimer
-		sinkVtable[17] = windows.NewCallback(sinkOk) // PauseTimer
-		sinkVtable[18] = windows.NewCallback(sinkOk) // ResumeTimer
-		sinkObj[0] = uintptr(unsafe.Pointer(&sinkVtable[0]))
+		sinkVtable.QueryInterface = windows.NewCallback(sinkQueryInterface)
+		sinkVtable.AddRef = windows.NewCallback(sinkAddRef)
+		sinkVtable.Release = windows.NewCallback(sinkRelease)
+		sinkVtable.StartOperations = windows.NewCallback(sinkOk)
+		sinkVtable.FinishOperations = windows.NewCallback(sinkOkHr)
+		sinkVtable.PreRenameItem = windows.NewCallback(sinkPreRename)
+		sinkVtable.PostRenameItem = windows.NewCallback(sinkPostRename)
+		sinkVtable.PreMoveItem = windows.NewCallback(sinkPreTransfer)
+		sinkVtable.PostMoveItem = windows.NewCallback(sinkPostTransfer)
+		sinkVtable.PreCopyItem = windows.NewCallback(sinkPreTransfer)
+		sinkVtable.PostCopyItem = windows.NewCallback(sinkPostTransfer)
+		sinkVtable.PreDeleteItem = windows.NewCallback(sinkPreDelete)
+		sinkVtable.PostDeleteItem = windows.NewCallback(sinkPostDelete)
+		sinkVtable.PreNewItem = windows.NewCallback(sinkPreRename)
+		sinkVtable.PostNewItem = windows.NewCallback(sinkPostNew)
+		sinkVtable.UpdateProgress = windows.NewCallback(sinkUpdateProgress)
+		sinkVtable.ResetTimer = windows.NewCallback(sinkOk)
+		sinkVtable.PauseTimer = windows.NewCallback(sinkOk)
+		sinkVtable.ResumeTimer = windows.NewCallback(sinkOk)
+		sinkObj[0] = uintptr(unsafe.Pointer(&sinkVtable))
 		sinkInitialized = true
 	}
 	return unsafe.Pointer(&sinkObj[0])
@@ -135,14 +136,13 @@ func itemPath(item unsafe.Pointer) string {
 	if item == nil {
 		return ""
 	}
-	var namePtr uintptr
-	// IShellItem::GetDisplayName (vtable 5)
-	hr := interop.HRESULT(item, 5, sigdnFilesysPath, uintptr(unsafe.Pointer(&namePtr)))
-	if hr < 0 || namePtr == 0 {
+	var namePtr win32.PWSTR
+	hr := (*win32.IShellItem)(item).GetDisplayName(win32.SIGDN_FILESYSPATH, &namePtr)
+	if int32(hr) < 0 || namePtr == nil {
 		return ""
 	}
 	defer windows.CoTaskMemFree(unsafe.Pointer(namePtr))
-	return windows.UTF16PtrToString((*uint16)(unsafe.Pointer(namePtr)))
+	return windows.UTF16PtrToString(namePtr)
 }
 
 func sinkQueryInterface(self, riid, ppv uintptr) uintptr {

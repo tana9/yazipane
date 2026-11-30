@@ -20,7 +20,7 @@ import (
 )
 
 // version は --debug 時のログに残すバージョン文字列。
-const version = "0.1.0"
+const version = "0.1.1"
 
 // pluginCommands は yazi のプラグイン（main.lua）から呼ばれるサブコマンド。
 // 結果は標準出力、エラーは標準エラー出力と終了コードで返す。

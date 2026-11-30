@@ -1,11 +1,37 @@
 package common
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
+
+func BenchmarkSyncDir_変更なし(b *testing.B) {
+	tmp := b.TempDir()
+	src, dst := filepath.Join(tmp, "src"), filepath.Join(tmp, "dst")
+	for i := 0; i < 500; i++ {
+		path := filepath.Join(src, fmt.Sprintf("plugin-%02d", i/25), fmt.Sprintf("file-%03d.lua", i))
+		if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
+			b.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("-- plugin\n"), 0o666); err != nil {
+			b.Fatal(err)
+		}
+	}
+	if err := SyncDir(src, dst); err != nil {
+		b.Fatal(err)
+	}
+	b.ResetTimer()
+	for b.Loop() {
+		if err := SyncDir(src, dst); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
 
 func writeFile(t *testing.T, path, content string) string {
 	t.Helper()
@@ -50,6 +76,63 @@ func TestSyncDir_コピーしsrcに無いものは消す(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(tmp, "dst", "stale-dir")); err == nil {
 		t.Error("stale-dir が残っている")
+	}
+}
+
+func TestSyncDir_リンク先をコピーし循環を検出する(t *testing.T) {
+	tmp := t.TempDir()
+	src := filepath.Join(tmp, "src")
+	target := filepath.Join(tmp, "target")
+	writeFile(t, filepath.Join(target, "a.txt"), "内容")
+	if err := os.MkdirAll(src, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(src, "link")); err != nil {
+		t.Skipf("リンクを作成できません: %v", err)
+	}
+	dst := filepath.Join(tmp, "dst")
+	if err := SyncDir(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustReadFile(t, filepath.Join(dst, "link", "a.txt")); got != "内容" {
+		t.Fatal(got)
+	}
+	if err := os.Symlink(src, filepath.Join(target, "cycle")); err != nil {
+		t.Fatal(err)
+	}
+	if err := SyncDir(src, dst); err == nil {
+		t.Fatal("循環を検出できません")
+	}
+}
+
+func TestSyncDir_ファイルと共有リンクとリンク切れ(t *testing.T) {
+	tmp := t.TempDir()
+	src, target := filepath.Join(tmp, "src"), filepath.Join(tmp, "target")
+	writeFile(t, filepath.Join(target, "file.txt"), "内容")
+	if err := os.MkdirAll(src, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	for _, link := range []struct{ target, name string }{
+		{target, "first"}, {target, "second"}, {filepath.Join(target, "file.txt"), "file.txt"},
+	} {
+		if err := os.Symlink(link.target, filepath.Join(src, link.name)); err != nil {
+			t.Skipf("リンクを作成できません: %v", err)
+		}
+	}
+	dst := filepath.Join(tmp, "dst")
+	if err := SyncDir(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"first/file.txt", "second/file.txt", "file.txt"} {
+		if got := mustReadFile(t, filepath.Join(dst, filepath.FromSlash(name))); got != "内容" {
+			t.Fatal(name, got)
+		}
+	}
+	if err := os.Symlink(filepath.Join(tmp, "missing"), filepath.Join(src, "broken")); err != nil {
+		t.Fatal(err)
+	}
+	if err := SyncDir(src, dst); err == nil {
+		t.Fatal("リンク切れを検出できません")
 	}
 }
 
@@ -117,6 +200,25 @@ func TestWriteIfChanged_内容が違えば書き換え途中のフォルダも�
 	}
 	if got := mustReadFile(t, path); got != "second" {
 		t.Errorf("got %q", got)
+	}
+}
+
+func TestWriteIfChanged_置き換えに失敗しても元の内容を残す(t *testing.T) {
+	path := writeFile(t, filepath.Join(t.TempDir(), "x.txt"), "元の内容")
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := windows.CreateFile(p, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(h)
+	if err := WriteIfChanged(path, []byte("新しい内容")); err == nil {
+		t.Fatal("置き換え失敗が必要")
+	}
+	if got := mustReadFile(t, path); got != "元の内容" {
+		t.Fatalf("内容 = %q", got)
 	}
 }
 

@@ -13,7 +13,7 @@ local right_id = os.getenv 'YAZIPANE_RIGHT_ID' or '2'
 
 -- Windows の WezTerm は起動時にレジストリのユーザー環境変数で自身の環境を上書きするため、
 -- yazipane.exe からは YAZIPANE_CONFIG_HOME という別名で受け取り、ここで YAZI_CONFIG_HOME に詰め替える
-local function pane_env(peer, side)
+local function pane_env(peer, side, id)
   return {
     YAZI_CONFIG_HOME = os.getenv 'YAZIPANE_CONFIG_HOME',
     YAZIPANE_USER_CONFIG_HOME = os.getenv 'YAZIPANE_USER_CONFIG_HOME',
@@ -28,6 +28,7 @@ local function pane_env(peer, side)
     YAZI_LOG = os.getenv 'YAZI_LOG',
     YAZIPANE_PEER = peer,
     YAZIPANE_SIDE = side,
+    YAZIPANE_PANE_ID = id,
   }
 end
 
@@ -35,21 +36,21 @@ wezterm.on('gui-startup', function()
   local _, left, window = mux.spawn_window {
     args = { yazi, '--client-id', left_id, left_dir },
     cwd = left_dir,
-    set_environment_variables = pane_env(right_id, 'left'),
+    set_environment_variables = pane_env(right_id, 'left', left_id),
   }
   local right = left:split {
     direction = 'Right',
     size = 0.5,
     args = { yazi, '--client-id', right_id, right_dir },
     cwd = right_dir,
-    set_environment_variables = pane_env(left_id, 'right'),
+    set_environment_variables = pane_env(left_id, 'right', right_id),
   }
   -- WezTerm のペイン ID → yazi のクライアント ID（設定の再読み込みでも消えないよう GLOBAL に置く）
   wezterm.GLOBAL.yazipane_ids = {
     [tostring(left:pane_id())] = left_id,
     [tostring(right:pane_id())] = right_id,
   }
-  -- WezTerm のペイン ID → left / right（Shift+F10 のメニュー位置用のファイル名に使う）
+  -- WezTerm のペイン ID → left / right（ペインの状態を区別する）
   wezterm.GLOBAL.yazipane_sides = {
     [tostring(left:pane_id())] = 'left',
     [tostring(right:pane_id())] = 'right',
@@ -284,12 +285,13 @@ local function padding_to_px(value, cell_px, total_px)
   return num -- "10px" 等、単位なしもそのままピクセルとして扱う
 end
 
---- 各ペインの画面上の位置（セルの大きさ・左上の余白を含む）を STATE_DIR\pane-<left|right>.txt に書く。
+--- 各ペインの画面上の位置を STATE_DIR\pane-<yazi のクライアント ID>.txt に書く。
 local function write_pane_geometry(window, tab)
   if not PANE_STATE_DIR or PANE_STATE_DIR == '' then
     return
   end
   local sides = wezterm.GLOBAL.yazipane_sides or {}
+  local ids = wezterm.GLOBAL.yazipane_ids or {}
   local ok, dim = pcall(function() return window:get_dimensions() end)
   if not ok or not dim then
     return
@@ -297,7 +299,8 @@ local function write_pane_geometry(window, tab)
   local padding = (window:effective_config() or {}).window_padding or {}
   for _, p in ipairs(tab:panes_with_info()) do
     local side = sides[tostring(p.pane:pane_id())]
-    if side and p.width > 0 and p.height > 0 then
+    local id = ids[tostring(p.pane:pane_id())]
+    if side and id and tostring(id):match '^%d+$' and p.width > 0 and p.height > 0 then
       local cell_w = p.pixel_width / p.width
       local cell_h = p.pixel_height / p.height
       -- 余白の既定値（設定が無いときの WezTerm 既定: 左右 1 セル、上下 0.5 セル）
@@ -309,11 +312,11 @@ local function write_pane_geometry(window, tab)
       )
       local key = 'yazipane_pane_' .. side
       if wezterm.GLOBAL[key] ~= line then
-        wezterm.GLOBAL[key] = line
-        local f = io.open(PANE_STATE_DIR .. '\\pane-' .. side .. '.txt', 'w')
+        local f = io.open(PANE_STATE_DIR .. '\\pane-' .. id .. '.txt', 'w')
         if f then
           f:write(line, '\n')
           f:close()
+          wezterm.GLOBAL[key] = line
         end
       end
     end
