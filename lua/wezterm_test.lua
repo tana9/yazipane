@@ -191,6 +191,19 @@ test("自動 1 画面: 右のペインで開いたら右のペインを 1 画面
 	eq(ctx.tab.zoomed, r, "右のペイン")
 end)
 
+test("自動 1 画面: 無効にしても手動の切り替えは yazi に伝わる", function()
+	local ctx = load()
+	local l = ctx.panes()
+	ctx.wezterm.GLOBAL.yazipane_auto_zoom = false
+	l.fg = "nvim.exe"
+	ctx.update()
+	ctx.update()
+	eq(ctx.tab.zoomed, nil)
+	ctx.tab:set_zoomed(true)
+	ctx.update()
+	eq(table.concat(ctx.background, ";"), "ya.exe emit-to 11 plugin yazipane layout-single")
+end)
+
 test("自動 1 画面: 一瞬だけのもの・yazi が裏で起動するものでは切り替えない", function()
 	local ctx = load()
 	local l = ctx.panes()

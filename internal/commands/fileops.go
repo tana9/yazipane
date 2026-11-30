@@ -1,9 +1,11 @@
 package commands
 
 import (
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"unsafe"
 
@@ -63,20 +65,21 @@ func (r OpResult) Counts() string {
 }
 
 // Transfer は --transfer copy|move <コピー先> <パス...>: 反対ペインへのコピー / 移動（F5 / F6）。
-// 実行したら（取り消された場合も）"できた件数 スキップした件数 失敗した件数" を標準出力に書く。
+// 実行したら件数に続き、完了以外の項目を状態と UTF-8 パスの 16 進表現で標準出力に書く。
 func Transfer(args []string) int {
 	if len(args) < 3 || (args[0] != "copy" && args[0] != "move") {
 		return writeCommandErr(common.Errorf("使い方: --transfer copy|move <コピー先> <パス...>"))
 	}
-	result := Execute(args[0] == "move", args[1], args[2:], 0)
+	result, details := executeDetailed(args[0] == "move", args[1], args[2:], 0)
 	if result.Code == opDone || result.Code == opAborted || result.Code == opPartial {
 		fmt.Fprint(os.Stdout, result.Counts())
 	}
+	writeDetails(details)
 	return result.Code
 }
 
 // Paste は --paste <貼り付け先>: クリップボードのファイル（エクスプローラーでコピー / 切り取りしたもの）を貼り付ける。
-// 実行したら（取り消された場合も）"copy|move できた件数 スキップした件数 失敗した件数" を標準出力に書く。
+// 実行したら copy|move と件数に続き、完了以外の項目を Transfer と同じ形式で標準出力に書く。
 func Paste(args []string) int {
 	if len(args) != 1 {
 		return writeCommandErr(common.Errorf("使い方: --paste <貼り付け先>"))
@@ -89,7 +92,7 @@ func Paste(args []string) int {
 		writeErr(common.Errorf("クリップボードにファイルがありません"))
 		return opNothing
 	}
-	result := Execute(move, args[0], files, 0)
+	result, details := executeDetailed(move, args[0], files, 0)
 	if result.Code == opDone || result.Code == opAborted || result.Code == opPartial {
 		// 切り取ったものは貼り付けた後には残っていないので、エクスプローラーと同じくクリップボードから消す
 		if move && shouldClearClipboard(result, len(files)) {
@@ -101,6 +104,7 @@ func Paste(args []string) int {
 		}
 		fmt.Fprintf(os.Stdout, "%s %s", verb, result.Counts())
 	}
+	writeDetails(details)
 	return result.Code
 }
 
@@ -112,6 +116,41 @@ func shouldClearClipboard(result OpResult, count int) bool {
 // Execute は paths を dest へコピー / 移動する。extraFlags はテスト用（ダイアログを出さない FOFSilent など）。
 // エラーの説明は標準エラー出力に書く。
 func Execute(move bool, dest string, paths []string, extraFlags uint32) OpResult {
+	result, _ := executeDetailed(move, dest, paths, extraFlags)
+	return result
+}
+
+type operationItem struct {
+	Path  string
+	State string
+}
+
+func writeDetails(items []operationItem) {
+	for _, item := range items {
+		if item.State != "done" {
+			fmt.Fprintf(os.Stdout, "\n%s %s", item.State, hex.EncodeToString([]byte(item.Path)))
+		}
+	}
+}
+
+func executeDetailed(move bool, dest string, paths []string, extraFlags uint32) (result OpResult, details []operationItem) {
+	states := make(map[string]string, len(paths))
+	for _, p := range paths {
+		states[p] = "pending"
+	}
+	defer func() {
+		for _, p := range paths {
+			state := states[p]
+			if full, err := filepath.Abs(p); err == nil {
+				state = states[full]
+			}
+			details = append(details, operationItem{Path: p, State: state})
+		}
+	}()
+	return executeWithStates(move, dest, paths, extraFlags, states), nil
+}
+
+func executeWithStates(move bool, dest string, paths []string, extraFlags uint32, states map[string]string) OpResult {
 	dst, err := filepath.Abs(dest)
 	if err != nil || !isDir(dst) {
 		writeErr(common.Errorf("コピー先のフォルダがありません: %s", dst))
@@ -122,15 +161,23 @@ func Execute(move bool, dest string, paths []string, extraFlags uint32) OpResult
 	for _, p := range paths {
 		if full, err := filepath.Abs(p); err == nil {
 			fullPaths = append(fullPaths, full)
+			if p != full {
+				states[full] = states[p]
+				delete(states, p)
+			}
+		} else {
+			states[p] = "error"
 		}
 	}
 	var sources []string
 	for _, p := range fullPaths {
 		if isDir(p) || fileExists(p) {
 			sources = append(sources, p)
+		} else {
+			states[p] = "error"
 		}
 	}
-	missing := len(fullPaths) - len(sources)
+	missing := len(paths) - len(sources)
 
 	var sameDir, rest []string
 	for _, p := range sources {
@@ -142,6 +189,9 @@ func Execute(move bool, dest string, paths []string, extraFlags uint32) OpResult
 	}
 	if move {
 		sources = rest
+		for _, p := range sameDir {
+			states[p] = "skipped"
+		}
 	}
 	if len(sources) == 0 {
 		if move && len(sameDir) > 0 {
@@ -173,7 +223,7 @@ func Execute(move bool, dest string, paths []string, extraFlags uint32) OpResult
 		if !move && isIn(group[0], dst) {
 			flags |= fofRenameOnCollision
 		}
-		batch := executeBatch(move, dst, group, flags)
+		batch := executeBatch(move, dst, group, flags, states)
 		next, stop := addResults(total, batch, len(group))
 		total = next
 		if stop {
@@ -214,7 +264,7 @@ func addResults(total, batch OpResult, count int) (sum OpResult, stop bool) {
 	return sum, true
 }
 
-func executeBatch(move bool, dst string, sources []string, flags uint32) OpResult {
+func executeBatch(move bool, dst string, sources []string, flags uint32, states map[string]string) OpResult {
 	endOLE, err := interop.OleSession()
 	if err != nil {
 		return failWith(err)
@@ -229,6 +279,17 @@ func executeBatch(move bool, dst string, sources []string, flags uint32) OpResul
 
 	sinkBegin(sources)
 	defer sinkEnd()
+	keys := make([]string, len(sources))
+	for i, p := range sources {
+		keys[i] = strings.ToLower(normalizeForSink(p))
+	}
+	defer func() {
+		for i, p := range sources {
+			if status, ok := sinkOutcomes[keys[i]]; ok {
+				states[p] = status
+			}
+		}
+	}()
 
 	op, cleanup, err := prepareFileOperation(owner, dst, sources, move, flags)
 	if err != nil {

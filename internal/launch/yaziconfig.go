@@ -197,14 +197,14 @@ func mergeTomlFiles(dst, user string, assets fs.FS, warnings *[]string) error {
 		if data, err := os.ReadFile(userFile); err == nil {
 			baseText = string(data)
 		} else if !os.IsNotExist(err) {
-			*warnings = append(*warnings, fmt.Sprintf("%s を読み込めないため、yazipane の設定だけを使います: %s", userFile, err.Error()))
+			*warnings = append(*warnings, fmt.Sprintf("%s を読み込めないため、yazipane の設定だけを使います。ファイルとアクセス権を確認して再起動してください: %s", userFile, err.Error()))
 		}
 		merged, reason, err := MergeToml(baseText, string(overlayData))
 		if err != nil {
 			return err
 		}
 		if reason != "" {
-			*warnings = append(*warnings, fmt.Sprintf("%s を読み込めないため、yazipane の設定だけを使います: %s", userFile, reason))
+			*warnings = append(*warnings, fmt.Sprintf("%s を読み込めないため、yazipane の設定だけを使います。内容を確認して再起動してください: %s", userFile, reason))
 		}
 		if err := common.WriteIfChanged(filepath.Join(dst, name), []byte(merged)); err != nil {
 			return err

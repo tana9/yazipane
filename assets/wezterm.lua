@@ -77,7 +77,7 @@ local function notify_layout(window, pane, mode)
     -- 切り替えのたびに出すとうるさいので、1 回だけ知らせる
     if window and not wezterm.GLOBAL.yazipane_no_ya_notified then
       wezterm.GLOBAL.yazipane_no_ya_notified = true
-      window:toast_notification('yazipane', 'ya.exe が見つからないため、yazi の列の表示を切り替えられません（Alt+L で手動で切り替えられます）', nil, 5000)
+      window:toast_notification('yazipane', 'ya.exe が見つからないため、列を自動で切り替えられません。Alt+L で切り替えるか、ya.exe を PATH に追加して yazipane を起動し直してください', nil, 8000)
     end
     return
   end
@@ -327,7 +327,9 @@ local function check(window)
   local tab = window:active_tab()
   if tab then
     local ok, err = pcall(function()
-      auto_zoom(tab)
+      if wezterm.GLOBAL.yazipane_auto_zoom ~= false then
+        auto_zoom(tab)
+      end
       sync_layout(window, tab)
       sync_focus(tab)
       write_pane_geometry(window, tab)

@@ -32,7 +32,7 @@ yazipane のコードを変更するエージェント向けの注意点。プ�
   - 名前の付け方は Go の標準（export する識別子は `PascalCase`、しないものは `camelCase`）。`s_` / `_` のような接頭辞は使わない。
     Win32 の識別子（GUID など）も変数名はそのまま Go の命名規則に合わせる。
   - パッケージはフォルダごと（`internal/commands` / `common` / `interop` / `launch`）。
-  - smoke は WezTerm のウィンドウを実際に開き、普段の `%LOCALAPPDATA%\yazipane` を使う（ユーザーに確認してから実行する）。
+  - smoke は WezTerm のウィンドウを実際に開く。実行前のユーザー確認は不要。
   - 右クリックメニュー・ドラッグ・キー操作そのものは smoke の対象外。変更したらユーザーに手動確認を頼む。
   - 手動確認を頼む前に、自分で `task restart` して変更後の版を起動しておく（ユーザーに再起動を任せない）。
 - exe のサブコマンド（`--transfer` など）は、`go build -o <一時フォルダ>/yazipane.exe .` でビルドした exe を一時フォルダの小さなファイルに対して直接呼んで確かめられる。

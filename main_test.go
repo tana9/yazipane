@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/hex"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -70,8 +71,19 @@ func Testサブコマンド_exeの入出力(t *testing.T) {
 	if data, err := os.ReadFile(filepath.Join(dst, "a.txt")); err != nil || string(data) != "内容" {
 		t.Fatalf("コピー先: %q %v", data, err)
 	}
-	code, out, stderr = run("--transfer", "copy", dst, filepath.Join(src, "missing"))
-	if code != 5 || out != "" || stderr == "" {
+	file2 := filepath.Join(src, "別のファイル.txt")
+	missing := filepath.Join(src, "見つからない.txt")
+	if err := os.WriteFile(file2, []byte("内容"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	code, out, stderr = run("--transfer", "copy", dst, file2, missing)
+	want := "1 0 1\nerror " + hex.EncodeToString([]byte(missing))
+	if code != 0 || out != want || stderr != "" {
+		t.Fatalf("transfer 部分失敗: %d %q %q", code, out, stderr)
+	}
+	missingOnly := filepath.Join(src, "missing")
+	code, out, stderr = run("--transfer", "copy", dst, missingOnly)
+	if code != 5 || out != "\nerror "+hex.EncodeToString([]byte(missingOnly)) || stderr == "" {
 		t.Fatalf("transfer エラー: %d %q %q", code, out, stderr)
 	}
 }

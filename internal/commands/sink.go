@@ -30,6 +30,7 @@ var (
 	sinkSucceeded int
 	sinkSkipped   int
 	sinkErrors    int
+	sinkOutcomes  map[string]string
 
 	sinkVtable      win32.IFileOperationProgressSinkVtbl
 	sinkObj         [1]uintptr
@@ -42,11 +43,13 @@ func sinkBegin(sources []string) {
 		set[strings.ToLower(normalizeForSink(p))] = struct{}{}
 	}
 	sinkSources = set
+	sinkOutcomes = make(map[string]string, len(sources))
 	sinkSucceeded, sinkSkipped, sinkErrors = 0, 0, 0
 }
 
 func sinkEnd() {
 	sinkSources = nil
+	sinkOutcomes = nil
 }
 
 // normalizeForSink はパスを比較用に正規化する。IShellItem::GetDisplayName は常に正規の長い形式の
@@ -115,7 +118,8 @@ func recordTransfer(item uintptr, hr int32, created uintptr) {
 	if path == "" {
 		return
 	}
-	if _, ok := sinkSources[strings.ToLower(normalizeForSink(path))]; !ok {
+	key := strings.ToLower(normalizeForSink(path))
+	if _, ok := sinkSources[key]; !ok {
 		return
 	}
 	switch {
@@ -123,11 +127,14 @@ func recordTransfer(item uintptr, hr int32, created uintptr) {
 		// 取り消されたものはどれにも数えない
 	case hr < 0:
 		sinkErrors++
+		sinkOutcomes[key] = "error"
 	case hr == noError || created != 0:
 		sinkSucceeded++
+		sinkOutcomes[key] = "done"
 	default:
 		// COPYENGINE_S_USER_IGNORED（同名ファイルのダイアログでスキップ）など、何もせずに成功扱いになったもの
 		sinkSkipped++
+		sinkOutcomes[key] = "skipped"
 	}
 }
 

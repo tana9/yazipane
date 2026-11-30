@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"golang.org/x/sys/windows"
@@ -17,7 +18,7 @@ import (
 )
 
 // MaxPairs は保存できるフォルダの組の上限。
-const MaxPairs = 36
+const MaxPairs = 360
 
 // Pair は名前付きの左右フォルダ。
 type Pair struct {
@@ -26,7 +27,7 @@ type Pair struct {
 	Right string
 }
 
-// FolderPairs は --pairs list | save <名前> <左> <右> | delete <名前>: 名前付きの左右フォルダを保存する。
+// FolderPairs は名前付きの左右フォルダと復元履歴を扱う。
 func FolderPairs(args []string) int {
 	root := os.Getenv("YAZIPANE_STATE_DIR")
 	if root == "" {
@@ -35,10 +36,13 @@ func FolderPairs(args []string) int {
 	dir := filepath.Join(root, "pairs")
 
 	switch {
-	case len(args) == 1 && args[0] == "list":
+	case len(args) == 1 && (args[0] == "list" || args[0] == "list-recent"):
 		pairs, err := ListPairs(dir)
 		if err != nil {
 			return writeCommandErr(err)
+		}
+		if args[0] == "list-recent" {
+			sortRecentPairs(dir, pairs)
 		}
 		for _, p := range pairs {
 			fmt.Fprintf(os.Stdout, "%s\t%s\t%s\n", p.Name, p.Left, p.Right)
@@ -54,9 +58,47 @@ func FolderPairs(args []string) int {
 			return writeCommandErr(err)
 		}
 		return 0
+	case len(args) == 2 && args[0] == "used":
+		if err := MarkPairUsed(dir, args[1]); err != nil {
+			return writeCommandErr(err)
+		}
+		return 0
 	default:
-		return writeCommandErr(common.Errorf("使い方: --pairs list | save <名前> <左> <右> | delete <名前>"))
+		return writeCommandErr(common.Errorf("使い方: --pairs list | list-recent | save <名前> <左> <右> | delete <名前> | used <名前>"))
 	}
+}
+
+// sortRecentPairs は使った時刻が新しい順にする。同時刻・未使用は名前順のまま。
+func sortRecentPairs(dir string, pairs []Pair) {
+	times := make(map[string]time.Time, len(pairs))
+	for _, pair := range pairs {
+		key, err := pairKey(pair.Name)
+		if err != nil {
+			continue
+		}
+		if info, err := os.Stat(filepath.Join(dir, "recent", key)); err == nil {
+			times[pair.Name] = info.ModTime()
+		}
+	}
+	slices.SortStableFunc(pairs, func(a, b Pair) int {
+		return times[b.Name].Compare(times[a.Name])
+	})
+}
+
+// MarkPairUsed は組の内容を変えずに、復元を指示した時刻を記録する。
+func MarkPairUsed(dir, name string) error {
+	key, err := pairKey(name)
+	if err != nil {
+		return err
+	}
+	if !fileExists(filepath.Join(dir, key)) {
+		return common.Errorf("保存された組が見つかりません")
+	}
+	recent := filepath.Join(dir, "recent")
+	if err := os.MkdirAll(recent, 0o777); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(recent, key), nil, 0o666)
 }
 
 // writeErr はエラーを標準エラー出力に書く（改行なし。yazi 側が stderr をそのまま通知に使う）。
@@ -186,7 +228,12 @@ func DeletePair(dir, name string) error {
 	if !fileExists(path) {
 		return common.Errorf("保存された組が見つかりません")
 	}
-	return os.Remove(path)
+	if err := os.Remove(path); err != nil {
+		return err
+	}
+	// 履歴の削除に失敗しても、組の削除自体は成功している。
+	_ = os.Remove(filepath.Join(dir, "recent", key))
+	return nil
 }
 
 func isDir(path string) bool {

@@ -294,3 +294,40 @@ func TestFileOps_途中の失敗は未処理を数えて中断する(t *testing.
 		t.Fatalf("got (%+v, %v), want (%+v, true)", total, stop, want)
 	}
 }
+
+func TestFileOps_項目ごとの成功スキップ失敗を返す(t *testing.T) {
+	f := newFileOpsFixture(t)
+	a := f.file("src/a.txt", "old")
+	b := f.file("src/b.txt", "new")
+	f.file("dst/a.txt", "dst is newer")
+	missing := f.pathOf("src/missing.txt")
+	type outcome struct {
+		result OpResult
+		items  []operationItem
+	}
+	got, err := testutil.StaRun(func() (outcome, error) {
+		r, items := executeDetailed(false, f.dst, []string{a, b, missing}, fileOpsQuiet|fofNoConfirmation|fofxKeepNewerFile)
+		return outcome{r, items}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []operationItem{{a, "skipped"}, {b, "done"}, {missing, "error"}}
+	if len(got.items) != len(want) {
+		t.Fatalf("items = %+v", got.items)
+	}
+	for i := range want {
+		if got.items[i] != want[i] {
+			t.Errorf("items[%d] = %+v, want %+v", i, got.items[i], want[i])
+		}
+	}
+}
+
+func TestFileOps_開始前の失敗は未処理として返す(t *testing.T) {
+	f := newFileOpsFixture(t)
+	a := f.file("src/a.txt", "a")
+	_, items := executeDetailed(false, f.pathOf("missing"), []string{a}, fileOpsQuiet)
+	if len(items) != 1 || items[0] != (operationItem{a, "pending"}) {
+		t.Fatalf("items = %+v", items)
+	}
+}

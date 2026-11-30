@@ -30,7 +30,7 @@ local function load(opts)
 				ctx.remote["yazipane-response"]({ id = ctx.state.peer_request, cwd = ctx.state.peer_cwd })
 			end
 		end,
-		confirm = function() return opts.confirm ~= false end,
+		confirm = function(args) ctx.last_confirm = args return opts.confirm ~= false end,
 		input = function() return opts.input, opts.input and 1 or 2 end,
 		which = function(args)
 			ctx.which = args
@@ -50,7 +50,7 @@ local function load(opts)
 		render = function() end,
 		Style = function() return {} end,
 		Line = function(s) return s end,
-		Text = function(s) return { wrap = function(self) return self end } end,
+		Text = function(s) return { value = s, wrap = function(self) return self end } end,
 		Wrap = { YES = 1 },
 	}
 	Status = { RIGHT = 1, children_add = function() end }
@@ -138,7 +138,7 @@ local function load(opts)
 	end
 	package.loaded["yazipane-report"] = nil
 	package.preload["yazipane-report"] = function()
-		return { view = function(lines) ctx.report = lines return opts.report_select ~= false end }
+		return { view = function(lines, options) ctx.report = lines ctx.report_options = options return opts.report_select ~= false, opts.report_group, opts.report_cursor end }
 	end
 	local M = dofile(PLUGIN)
 	M.setup(ctx.state)
@@ -222,7 +222,7 @@ test("Alt+N: 反対ペインの応答が無ければ起動しない", function()
 	local ctx = yazipane { no_peer_response = true }
 	ctx.run("new-window")
 	eq(#ctx.commands, 0)
-	eq(ctx.notes[1], "error:反対ペインの場所が分かりません")
+	eq(ctx.notes[1], "error:反対ペインから応答がありません。起動を待って再試行し、続く場合は yazipane を起動し直してください")
 end)
 
 test("Alt+N: 起動に失敗したら通知する", function()
@@ -275,6 +275,17 @@ test("F5: 確認で取り消したら何もしない", function()
 	eq(#ctx.commands, 1, "同一フォルダの確認だけ行う")
 end)
 
+test("F5: 確認画面に対象の例と送り先を表示する", function()
+	local ctx = yazipane { files = { file("a.txt", 1) }, hovered = file("a.txt"),
+		selected = selected("C:\\work\\a.txt", "C:\\other\\b.txt"), confirm = false }
+	ctx.run("copy")
+	local body = ctx.last_confirm.body.value
+	assert(body:find("対象: 2 件（一覧に表示中 1 件、その他 1 件）", 1, true))
+	assert(body:find("C:\\work\\a.txt", 1, true))
+	assert(body:find("C:\\other\\b.txt", 1, true))
+	assert(body:find("送り先:\nC:\\peer", 1, true))
+end)
+
 test("F5: 両方のペインが同じフォルダなら警告だけ", function()
 	local ctx = yazipane { hovered = file("a.txt"), peer_cwd = "C:\\work" }
 	ctx.run("copy-now")
@@ -302,6 +313,22 @@ test("F5: 途中で失敗したら件数を通知し選択を残す", function()
 	ctx.run("copy-now")
 	eq(ctx.notes[1], "error:反対ペインへコピーは途中で失敗しました（1 件は完了）（2 件は失敗）")
 	eq(#ctx.emitted("escape"), 0)
+end)
+
+test("F5: 失敗した表示中の項目だけを再選択する", function()
+	local ctx = yazipane { files = { file("a.txt", 1) }, hovered = file("a.txt"),
+		output = { code = 6, stdout = "1 0 2\nerror 433a5c776f726b5c612e747874\npending 433a5c6f746865725c622e747874" } }
+	ctx.run("copy-now")
+	assert(table.concat(ctx.report, "\n"):find("失敗  C:\\work\\a.txt", 1, true))
+	eq(#ctx.emitted("toggle"), 1)
+	eq(ctx.emitted("reveal")[1][1], "C:\\work\\a.txt")
+end)
+
+test("Ctrl+V: 失敗項目を表示するが選択しない", function()
+	local ctx = yazipane { output = { code = 6, stdout = "move 1 0 1\nerror 433a5c6f746865725c612e747874" } }
+	ctx.run("paste")
+	assert(table.concat(ctx.report, "\n"):find("失敗  C:\\other\\a.txt", 1, true))
+	eq(#ctx.emitted("toggle"), 0)
 end)
 
 test("F5: スキップ・失敗した件数も通知する", function()
@@ -385,6 +412,51 @@ test("Alt+B: 保存した組を両ペインに復元する", function()
 	local found
 	for _, p in ipairs(ctx.pubs) do if p.kind == "yazipane-cd" then found = p.value end end
 	eq(found, "D:\\right", "反対側")
+	eq(ctx.commands[2], "--pairs used 仕事")
+end)
+
+test("Alt+B: 最近使った順の一覧を取得して復元する", function()
+	local ctx = yazipane { modal = true, which = { 5, 1 }, output = { stdout = "仕事\tC:\\left\tD:\\right" } }
+	ctx.run("folder-pairs")
+	eq(ctx.commands[1], "--pairs list-recent")
+	eq(ctx.commands[2], "--pairs used 仕事")
+end)
+
+test("Alt+B: 名前で絞り込んだ組を復元する", function()
+	local ctx = yazipane { modal = true, which = { 4, 1 }, input = "WORK",
+		output = { stdout = "home\tC:\\home\tD:\\home\nwork\tC:\\work\tD:\\work" } }
+	ctx.run("folder-pairs")
+	eq(ctx.emitted("cd")[1][1], "C:\\work")
+	local found
+	for _, p in ipairs(ctx.pubs) do if p.kind == "yazipane-cd" then found = p.value end end
+	eq(found, "D:\\work")
+end)
+
+test("Alt+B: 絞り込みに一致しなければ移動しない", function()
+	local ctx = yazipane { modal = true, which = { 4 }, input = "missing",
+		output = { stdout = "home\tC:\\home\tD:\\home" } }
+	ctx.run("folder-pairs")
+	eq(#ctx.emitted("cd"), 0)
+	eq(ctx.notes[1], "warn:該当するフォルダの組はありません")
+end)
+
+test("Alt+B: 37 件目の組をページ切り替えで復元する", function()
+	local lines = {}
+	for i = 1, 37 do lines[i] = string.format("組%02d\tC:\\left%02d\tD:\\right%02d", i, i, i) end
+	local ctx = yazipane { modal = true, which = { 2, 37, 1 }, output = { stdout = table.concat(lines, "\n") } }
+	ctx.run("folder-pairs")
+	eq(ctx.emitted("cd")[1][1], "C:\\left37")
+	local found
+	for _, p in ipairs(ctx.pubs) do if p.kind == "yazipane-cd" then found = p.value end end
+	eq(found, "D:\\right37")
+end)
+
+test("Alt+B: ページを戻って組を削除する", function()
+	local lines = {}
+	for i = 1, 37 do lines[i] = string.format("組%02d\tC:\\left%02d\tD:\\right%02d", i, i, i) end
+	local ctx = yazipane { modal = true, which = { 3, 37, 2, 1 }, output = { stdout = table.concat(lines, "\n") } }
+	ctx.run("folder-pairs")
+	eq(ctx.commands[2], "--pairs delete 組01")
 end)
 
 test("Alt+B: 右ペインからでも左右の順序を保つ", function()
@@ -400,7 +472,16 @@ test("Alt+B: 保存されたフォルダが無ければどちらも移動しな�
 	ctx.run("folder-pairs")
 	eq(#ctx.emitted("cd"), 0)
 	for _, p in ipairs(ctx.pubs) do if p.kind == "yazipane-cd" then error("反対ペインを移動しない") end end
-	eq(ctx.notes[1], "error:保存されたフォルダが見つかりません")
+	eq(ctx.notes[1], "error:保存されたフォルダを開けません: 左: C:\\left / 右: D:\\right")
+end)
+
+test("Alt+B: 片側が無いときは開けない側とパスを知らせる", function()
+	local ctx = yazipane { modal = true, which = { 2, 1 },
+		output = { stdout = "仕事\tC:\\left\tD:\\right" },
+		cha = function(path) if path == "C:\\peer" or path == "D:\\right" then return { is_dir = true } end end }
+	ctx.run("folder-pairs")
+	eq(#ctx.emitted("cd"), 0)
+	eq(ctx.notes[1], "error:保存されたフォルダを開けません: 左: C:\\left")
 end)
 
 test("Alt+B: 削除を確認したときだけ保存した組を消す", function()
@@ -482,6 +563,53 @@ test("Alt+C: 左右それぞれの差とサイズ差を一覧にし、閉じて�
 	assert(report:find("サイズが違う  size.txt", 1, true))
 	eq(#ctx.emitted("toggle"), 0)
 	eq(#ctx.emitted("escape"), 0)
+end)
+
+test("Alt+C: 絞り込んだ分類の項目だけを選択する", function()
+	local ctx = yazipane { files = { file("only.txt", 10), file("newer.txt", 20) },
+		peer_files = { { name = "newer.txt", cha = { is_dir = false, mtime = 10 } } }, report_group = 2 }
+	ctx.run("compare")
+	eq(ctx.report_options.groups[2].name, "左のみ")
+	eq(#ctx.emitted("toggle"), 1)
+	eq(ctx.emitted("reveal")[1][1], "C:\\work\\only.txt")
+end)
+
+test("Alt+C: 一覧の項目をこちらのペインに表示する", function()
+	local ctx = yazipane { files = { file("only.txt", 10) }, report_select = false, report_cursor = 1 }
+	ctx.run("compare")
+	eq(ctx.emitted("reveal")[1][1], "C:\\work\\only.txt")
+	eq(#ctx.emitted("toggle"), 0)
+end)
+
+test("Alt+C: 反対側の項目を表示する要求を送る", function()
+	local ctx = yazipane { files = {}, peer_files = { { name = "peer.txt", cha = { is_dir = false } } },
+		report_select = false, report_cursor = 1,
+		send = function(c, _, kind, value)
+			if kind == "yazipane-reveal" then c.remote["yazipane-reveal-response"]({ id = value.id, ok = true }) end
+		end }
+	ctx.run("compare")
+	local request
+	for _, p in ipairs(ctx.pubs) do if p.kind == "yazipane-reveal" then request = p.value end end
+	eq(request.cwd, "C:\\peer")
+	eq(request.path, "C:\\peer\\peer.txt")
+	eq(ctx.notes[#ctx.notes], "info:反対ペインに項目を表示しました")
+end)
+
+test("Alt+C: 反対ペインのフォルダが変わった要求は移動しない", function()
+	local ctx = yazipane { files = { file("a.txt", 1) } }
+	ctx.with_context(function() ctx.remote["yazipane-reveal"]({ id = 1, cwd = "C:\\old", path = "C:\\work\\a.txt" }) end)
+	eq(#ctx.emitted("reveal"), 0)
+	eq(ctx.pubs[#ctx.pubs].value.ok, false)
+end)
+
+test("Alt+C: 新旧とサイズの両方が違う項目は両方に載せる", function()
+	local newer = file("newer.txt", 20)
+	newer.cha.len = 20
+	local ctx = yazipane { report_select = false, files = { newer },
+		peer_files = { { name = "newer.txt", cha = { is_dir = false, mtime = 10, len = 10 } } } }
+	ctx.run("compare")
+	eq(#ctx.report_options.groups[4].lines, 1)
+	eq(#ctx.report_options.groups[5].lines, 1)
 end)
 
 test("Alt+C: 右ペインから見ても左右を正しく表示する", function()
@@ -731,6 +859,24 @@ test("ドラッグ: 途中でエラーになってもドラッグ中のまま残
 	local ctx = yazipane { hovered = file("a.txt"), output = { error = "起動できない" } }
 	ctx.run("drag")
 	eq(ctx.state.dragging, false, "ドラッグ中ではない")
+	assert(ctx.notes[1]:find("起動できない", 1, true))
+end)
+
+test("ドラッグ: 同じフォルダの選択を渡し、別フォルダの件数を通知する", function()
+	local ctx = yazipane { hovered = file("a.txt"),
+		selected = selected("C:\\work\\a.txt", "C:\\work\\b.txt", "C:\\other\\c.txt") }
+	ctx.run("drag")
+	eq(ctx.commands[1], "--drag C:\\work\\a.txt C:\\work\\b.txt")
+	eq(ctx.notes[1], "warn:別のフォルダにある 1 件はドラッグの対象外です")
+end)
+
+test("ドラッグ: ボタンを離した場合とキャンセルはエラーにしない", function()
+	for _, code in ipairs({ 3, 4 }) do
+		local ctx = yazipane { hovered = file("a.txt"), output = { code = code } }
+		ctx.run("drag")
+		eq(#ctx.notes, 0)
+		eq(ctx.state.dragging, false)
+	end
 end)
 
 test("ドラッグ: ドラッグできなければ（終了コード 1）エラーを通知する", function()
@@ -789,14 +935,14 @@ test("反対ペインの場所が分からなければエラーを通知する",
 	local ctx = yazipane { hovered = file("a.txt") }
 	ctx.state.peer_cwd = nil
 	ctx.run("copy-now")
-	eq(ctx.notes[1], "error:反対ペインの場所が分かりません")
+	eq(ctx.notes[1], "error:反対ペインから応答がありません。起動を待って再試行し、続く場合は yazipane を起動し直してください")
 end)
 
 test("反対ペインの応答がなければ古い場所へ移動しない", function()
 	local ctx = yazipane { hovered = file("a.txt"), no_peer_response = true }
 	ctx.run("move-now")
 	eq(#ctx.commands, 0)
-	eq(ctx.notes[1], "error:反対ペインの場所が分かりません")
+	eq(ctx.notes[1], "error:反対ペインから応答がありません。起動を待って再試行し、続く場合は yazipane を起動し直してください")
 end)
 
 test("反対ペインから届いた cd / 終了に従う", function()
@@ -866,7 +1012,7 @@ test("古い通知と別の問い合わせへの応答は転送先に使わな�
 	end }
 	ctx.run("copy-now")
 	eq(#ctx.commands, 0, "古いパスで実行しない")
-	eq(ctx.notes[#ctx.notes], "error:反対ペインの場所が分かりません")
+	eq(ctx.notes[#ctx.notes], "error:反対ペインから応答がありません。起動を待って再試行し、続く場合は yazipane を起動し直してください")
 end)
 
 test("2 ペイン: 古い応答の後に今回の応答を配送する", function()
@@ -939,7 +1085,7 @@ local function report(opts)
 	package.loaded["yazipane-picker"] = nil
 	package.preload["yazipane-picker"] = function() error("描画の中で別のプラグインを require しない") end
 	local R = dofile((PLUGIN:gsub("yazipane%.yazi[/\\]main%.lua$", "yazipane-report.yazi/main.lua")))
-	ctx.view = function(lines) return R.view(lines) end
+	ctx.view = function(lines, options) return R.view(lines, options) end
 	--- 今の状態を area に描いたときの、本文の行（文字列）と見出し
 	ctx.draw = function(area)
 		local drawn = ctx.modal:new(area):redraw()
@@ -997,6 +1143,27 @@ test("Alt+C の一覧: ↑ は先頭より前へ戻らない", function()
 	ui.render = function() if ctx.modal then rows = ctx.draw(area) end end
 	ctx.view(lines_of(10))
 	eq(table.concat(rows, ",", 2), "行1,行2,行3", "先頭")
+end)
+
+test("Alt+C の一覧: Tab で分類を切り替えて選択する", function()
+	local ctx = report { keys = { 7, 5 } }
+	local shown
+	ui.render = function() if ctx.modal then shown = { ctx.draw({ x = 0, y = 0, w = 60, h = 6 }) } end end
+	local selected, group = ctx.view({ "全件" }, { groups = {
+		{ name = "すべて", lines = { "全件" } }, { name = "左のみ", lines = { "左のみの項目" } },
+	} })
+	eq(selected, true)
+	eq(group, 2)
+	eq(shown[1][2], "左のみの項目")
+	assert(shown[1][1]:find("左のみ", 1, true))
+end)
+
+test("Alt+C の一覧: 現在行を Enter で返す", function()
+	local ctx = report { keys = { 2, 6 } }
+	local selected, group, cursor = ctx.view(lines_of(3), { navigation = true })
+	eq(selected, false)
+	eq(group, 1)
+	eq(cursor, 2)
 end)
 
 test("Alt+C の一覧: 独自の一覧を出せないときは確認の画面で全部を見せる", function()

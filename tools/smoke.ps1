@@ -130,6 +130,38 @@ try {
         (wezterm cli get-text --pane-id $leftPane) -match '(?m)^ ▶ ' -and
         (wezterm cli get-text --pane-id $rightPane) -notmatch '(?m)^ ▶ '
     }
+
+    # yazi の既定の履歴移動は対象ペインだけに作用する。
+    Send-Emit $left cd, (Join-Path $L 'sub')
+    Test-Step '履歴: 左ペインの子フォルダを開く' { (& $title) -match 'sub\s+│\s+right' }
+    wezterm cli send-text --pane-id $leftPane --no-paste 'H'
+    Test-Step '履歴: H で左だけ前のフォルダに戻る' { (& $title) -match 'left\s+│\s+right' }
+    wezterm cli send-text --pane-id $leftPane --no-paste 'L'
+    Test-Step '履歴: L で左だけ次のフォルダに進む' { (& $title) -match 'sub\s+│\s+right' }
+    Send-Emit $left cd, $L
+    Test-Step '履歴: 左ペインを元の場所に戻す' { (& $title) -match 'left\s+│\s+right' }
+
+    # 確認画面を開いている間に対象を消し、処理時に見つからない場合の一覧を実画面で確かめる。
+    $vanished = Join-Path $L 'vanished.txt'
+    Set-Content -LiteralPath $vanished -Value 'temporary'
+    Test-Step '失敗一覧: テスト用ファイルが表示される' { (wezterm cli get-text --pane-id $leftPane) -match 'vanished\.txt' }
+    Send-Emit $left reveal, $vanished
+    Send-Emit $left plugin, yazipane, copy
+    Test-Step '失敗一覧: コピーの確認画面が表示される' { (wezterm cli get-text --pane-id $leftPane) -match '反対ペインへコピー' }
+    Test-Step 'F5: 確認画面に対象と送り先が表示される' {
+        $screen = wezterm cli get-text --pane-id $leftPane | Out-String
+        $screen -match '送り先:' -and $screen -match 'vanished\.txt' -and $screen -match '一覧に表示中'
+    }
+    Remove-Item -LiteralPath $vanished -Force
+    wezterm cli send-text --pane-id $leftPane --no-paste "`r"
+    Test-Step '失敗一覧: 消えた対象が失敗として表示される' {
+        $screen = wezterm cli get-text --pane-id $leftPane | Out-String
+        $screen -match 'コピー・移動の結果' -and $screen -match '失敗\s+.*vanished\.txt'
+    }
+    if ($results[-1].Result -eq 'NG') { wezterm cli get-text --pane-id $leftPane }
+    wezterm cli send-text --pane-id $leftPane --no-paste ([string][char]27)
+    Test-Step '失敗一覧: Esc で閉じる' { (wezterm cli get-text --pane-id $leftPane) -notmatch 'コピー・移動の結果' }
+
     Set-Content (Join-Path $L 'compare-left.txt') 'left'
     Set-Content (Join-Path $L 'compare-left2.txt') 'left2'
     Set-Content (Join-Path $R 'compare-right.txt') 'right'
@@ -149,8 +181,21 @@ try {
         $screen -match 'サイズが違う\s+compare-size.txt' -and $screen -match '右が新しい\s+compare-newer.txt'
     }
     if ($results[-1].Result -eq 'NG') { wezterm cli get-text --pane-id $leftPane }
+    wezterm cli send-text --pane-id $leftPane --no-paste ([string][char]9)
+    Test-Step 'Alt+C: Tab で左のみを表示する' {
+        $screen = wezterm cli get-text --pane-id $leftPane | Out-String
+        $screen -match 'Tab: 左のみ' -and $screen -match '左のみ\s+compare-left.txt' -and $screen -notmatch '右のみ\s+compare-right.txt'
+    }
     wezterm cli send-text --pane-id $leftPane --no-paste ([string][char]27)
     Test-Step 'Alt+C: Esc で一覧を閉じる' { (wezterm cli get-text --pane-id $leftPane) -notmatch '左のみ\s+compare-left.txt' }
+    Send-Emit $left plugin, yazipane, compare
+    Test-Step 'Alt+C: 反対側の項目を表示する前に一覧を開く' { (wezterm cli get-text --pane-id $leftPane) -match '右のみ\s+compare-right.txt' }
+    wezterm cli send-text --pane-id $leftPane --no-paste ([string][char]9)
+    Test-Step 'Alt+C: 左のみの分類を再表示する' { (wezterm cli get-text --pane-id $leftPane) -match 'Tab: 左のみ' }
+    wezterm cli send-text --pane-id $leftPane --no-paste ([string][char]9)
+    Test-Step 'Alt+C: 右のみの分類を表示する' { (wezterm cli get-text --pane-id $leftPane) -match 'Tab: 右のみ' }
+    wezterm cli send-text --pane-id $leftPane --no-paste ([string][char]13)
+    Test-Step 'Alt+C: 反対側の項目を表示する' { (wezterm cli get-text --pane-id $leftPane) -match '反対ペインに項目を表示しました' }
     Send-Emit $left plugin, yazipane, compare
     Test-Step 'Alt+C: 選択の前に一覧を再表示する' { (wezterm cli get-text --pane-id $leftPane) -match '左のみ\s+compare-left.txt' }
     wezterm cli send-text --pane-id $leftPane --no-paste 's'
@@ -182,6 +227,36 @@ try {
     $pairMatch = [regex]::Match($pairText, '(?m)^│(?:> |  )([a-z0-9])[^\r\n]*?' + [regex]::Escape($pairName))
     if ($pairMatch.Success) { wezterm cli send-text --pane-id $leftPane --no-paste $pairMatch.Groups[1].Value }
     Test-Step 'Alt+B: 保存した左右のフォルダを復元する' { (& $title) -match 'left\s+│\s+right' }
+    Send-Emit $left plugin, yazipane, folder-pairs
+    Test-Step 'Alt+B: 最近使った順の確認前にメニューを表示する' { (wezterm cli get-text --pane-id $leftPane) -match '(?m)^│> s\s+' }
+    wezterm cli send-text --pane-id $leftPane --no-paste 'r'
+    Test-Step 'Alt+B: 最近復元した組を表示する' { (wezterm cli get-text --pane-id $leftPane) -match ('(?m)^│(?:> |  )[a-z0-9].*?' + [regex]::Escape($pairName)) }
+    wezterm cli send-text --pane-id $leftPane --no-paste ([string][char]27)
+    Send-Emit $left plugin, yazipane, folder-pairs
+    Test-Step 'Alt+B: 絞り込み前にメニューを表示する' { (wezterm cli get-text --pane-id $leftPane) -match '(?m)^│> s\s+' }
+    wezterm cli send-text --pane-id $leftPane --no-paste 'f'
+    Test-Step 'Alt+B: 絞り込みの入力欄を表示する' { (wezterm cli get-text --pane-id $leftPane) -match '組の名前で絞り込み' }
+    wezterm cli send-text --pane-id $leftPane --no-paste $pairName
+    wezterm cli send-text --pane-id $leftPane --no-paste "`r"
+    Test-Step 'Alt+B: 絞り込んだ組を表示する' { (wezterm cli get-text --pane-id $leftPane) -match ('(?m)^│(?:> |  )[a-z0-9].*?' + [regex]::Escape($pairName)) }
+    wezterm cli send-text --pane-id $leftPane --no-paste ([string][char]27)
+    # 一時状態内に 36 件を追加して、実際の yazi で次ページと前ページを確かめる。
+    $extraPairs = @(1..36 | ForEach-Object {
+        $name = 'zz-smoke-{0:D2}' -f $_
+        $path = Join-Path $state "pairs/$name.txt"
+        [IO.File]::WriteAllText($path, "$name`n$L`n$R`n", [Text.UTF8Encoding]::new($false))
+        $path
+    })
+    Send-Emit $left plugin, yazipane, folder-pairs
+    Test-Step 'Alt+B: ページ確認前にメニューを表示する' { (wezterm cli get-text --pane-id $leftPane) -match '(?m)^│> s\s+' }
+    wezterm cli send-text --pane-id $leftPane --no-paste 'o'
+    Test-Step 'Alt+B: 1 ページ目を表示する' { (wezterm cli get-text --pane-id $leftPane) -match '開く組 \(1/2\)' }
+    wezterm cli send-text --pane-id $leftPane --no-paste ([string][char]27 + '[6~')
+    Test-Step 'Alt+B: PageDown で 2 ページ目に移る' { (wezterm cli get-text --pane-id $leftPane) -match '開く組 \(2/2\)' }
+    wezterm cli send-text --pane-id $leftPane --no-paste ([string][char]27 + '[5~')
+    Test-Step 'Alt+B: PageUp で 1 ページ目に戻る' { (wezterm cli get-text --pane-id $leftPane) -match '開く組 \(1/2\)' }
+    wezterm cli send-text --pane-id $leftPane --no-paste ([string][char]27)
+    foreach ($path in $extraPairs) { Remove-Item -LiteralPath $path -ErrorAction Stop }
     Send-Emit $left plugin, yazipane, folder-pairs
     Test-Step 'Alt+B: 削除メニューを表示する' { (wezterm cli get-text --pane-id $leftPane) -match '(?m)^│> s\s+' }
     wezterm cli send-text --pane-id $leftPane --no-paste 'd'

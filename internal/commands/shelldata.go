@@ -221,18 +221,28 @@ func Drag(paths []string) int {
 	}
 
 	common.Write(fmt.Sprintf("drag: hr=0x%08X effect=%d", uint32(hr), effect))
+	result, code, err := dragResult(hr, effect)
+	if err != nil {
+		return writeCommandErr(err)
+	}
+	fmt.Fprint(os.Stdout, result)
+	return code
+}
+
+func dragResult(hr int32, effect uint32) (string, int, error) {
 	switch {
-	case hr == dragDropSDrop:
-		if effect == dropEffectLink {
-			fmt.Fprint(os.Stdout, "link")
-		} else {
-			fmt.Fprint(os.Stdout, "copy")
-		}
-		return 0
 	case hr < 0:
-		return 1
+		return "", 1, common.Errorf("ドラッグに失敗しました (0x%08X)", uint32(hr))
+	case hr != dragDropSDrop:
+		return "", 4, nil
+	case effect&dropEffectLink != 0:
+		return "link", 0, nil
+	case effect&dropEffectCopy != 0:
+		return "copy", 0, nil
+	case effect&dropEffectMove != 0:
+		return "", 1, common.Errorf("許可していない移動がドロップ先から返されました")
 	default:
-		return 4
+		return "", 4, nil
 	}
 }
 

@@ -8,9 +8,11 @@ local function run(deps)
 		{ on = "s", desc = "今の左右のフォルダを保存" },
 		{ on = "o", desc = "保存した組を開く" },
 		{ on = "d", desc = "保存した組を削除" },
+		{ on = "f", desc = "名前で絞り込んで開く" },
+		{ on = "r", desc = "最近開いた順に表示" },
 	}, "フォルダの組")
 	if not mode then return end
-	local code, out, err = run_exe({ "--pairs", "list" })
+	local code, out, err = run_exe({ "--pairs", mode == 5 and "list-recent" or "list" })
 	if code ~= 0 then return notify("保存した組を読めません: " .. failure(code, out, err), "error") end
 	local pairs = {}
 	for line in out:gmatch("[^\r\n]+") do
@@ -34,15 +36,44 @@ local function run(deps)
 		return notify("フォルダの組を保存しました: " .. name)
 	end
 	if #pairs == 0 then return notify("保存されたフォルダの組はありません", "warn") end
-	local chars = "abcdefghijklmnopqrstuvwxyz0123456789"
-	local cands = {}
-	for i, p in ipairs(pairs) do
-		if i > #chars then break end
-		cands[i] = { on = chars:sub(i, i), desc = p.name .. "  " .. p.left .. " │ " .. p.right }
+	if mode == 4 then
+		local query, event = ya.input { title = "組の名前で絞り込み", pos = { "center", w = 50 } }
+		if event ~= 1 or not query then return end
+		local filtered = {}
+		for _, pair in ipairs(pairs) do
+			if pair.name:lower():find(query:lower(), 1, true) then filtered[#filtered + 1] = pair end
+		end
+		pairs = filtered
+		if #pairs == 0 then return notify("該当するフォルダの組はありません", "warn") end
 	end
-	local i = choose_candidates(cands, mode == 3 and "削除する組" or "開く組")
-	if not i then return end
-	local pair = pairs[i]
+	local chars = "abcdefghijklmnopqrstuvwxyz0123456789"
+	local page, pair = 1, nil
+	local pages = math.ceil(#pairs / #chars)
+	while not pair do
+		local cands = {}
+		local first = (page - 1) * #chars + 1
+		local count = math.min(#chars, #pairs - first + 1)
+		for i = 1, count do
+			local p = pairs[first + i - 1]
+			cands[i] = { on = chars:sub(i, i), desc = p.name .. "  " .. p.left .. " │ " .. p.right }
+		end
+		local prev, next_page
+		if page > 1 then
+			cands[#cands + 1] = { on = "<PageUp>", desc = "前のページ" }
+			prev = #cands
+		end
+		if page < pages then
+			cands[#cands + 1] = { on = "<PageDown>", desc = "次のページ" }
+			next_page = #cands
+		end
+		local title = mode == 3 and "削除する組" or "開く組"
+		if pages > 1 then title = string.format("%s (%d/%d)", title, page, pages) end
+		local i = choose_candidates(cands, title)
+		if not i then return end
+		if i == prev then page = page - 1
+		elseif i == next_page then page = page + 1
+		else pair = pairs[first + i - 1] end
+	end
 	if mode == 3 then
 		if not ya.confirm { title = "削除", body = pair.name .. " を削除しますか？", pos = { "center", w = 50, h = 6 } } then return end
 		local deleted, output, problem = run_exe({ "--pairs", "delete", pair.name })
@@ -53,13 +84,18 @@ local function run(deps)
 	local left = fs.cha(Url(pair.left), true)
 	local right = fs.cha(Url(pair.right), true)
 	if not left or not left.is_dir or not right or not right.is_dir then
-		return notify("保存されたフォルダが見つかりません", "error")
+		local missing = {}
+		if not left or not left.is_dir then missing[#missing + 1] = "左: " .. pair.left end
+		if not right or not right.is_dir then missing[#missing + 1] = "右: " .. pair.right end
+		return notify("保存されたフォルダを開けません: " .. table.concat(missing, " / "), "error", 8)
 	end
 	local current, peer = pair.left, pair.right
 	if SIDE == "right" then current, peer = pair.right, pair.left end
 	if SIDE ~= "left" and SIDE ~= "right" then return notify("ペインの位置が分かりません", "error") end
 	send_cd(peer)
 	ya.emit("cd", { current, raw = true })
+	-- 履歴は補助情報なので、記録失敗で復元を失敗にしない。
+	pcall(run_exe, { "--pairs", "used", pair.name })
 end
 
 

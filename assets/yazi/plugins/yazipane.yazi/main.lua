@@ -78,7 +78,7 @@ end
 
 --- yazipane.exe --transfer / --paste が返す件数（"できた件数 スキップした件数 失敗した件数"）を読む
 local function parse_counts(s)
-	local done, skipped, errors = (s or ""):match("(%d+) (%d+) (%d+)$")
+	local done, skipped, errors = (s or ""):match("(%d+) (%d+) (%d+)")
 	return tonumber(done) or 0, tonumber(skipped) or 0, tonumber(errors) or 0
 end
 
@@ -112,10 +112,6 @@ local function notify_result(what, code, out, err)
 		notify(what .. "できません: " .. failure(code, out, err), "error")
 	end
 	return false
-end
-
-local function base_name(path)
-	return path:match("[^\\/]+$") or path
 end
 
 local function drive_root(path)
@@ -255,6 +251,28 @@ local select_only = ya.sync(function(_, urls)
 	end
 end)
 
+local function show_operation_details(out, can_select)
+	local lines, paths, visible = {}, {}, {}
+	if can_select then
+		for _, f in ipairs(get_current_files()) do visible[f.url] = true end
+	end
+	for state, encoded in (out or ""):gmatch("\n(%a+) ([%da-f]+)") do
+		local path = encoded:gsub("(%x%x)", function(pair) return string.char(tonumber(pair, 16)) end)
+		local label = ({ skipped = "スキップ", error = "失敗", pending = "未処理" })[state]
+		if label then
+			lines[#lines + 1] = label .. "  " .. path
+			if can_select and state ~= "skipped" and visible[path] then paths[#paths + 1] = path end
+		end
+	end
+	if #lines == 0 then return false end
+	local hint = can_select and "↑↓: 移動  S: 失敗・未処理を選択  Esc: 閉じる" or "↑↓: 移動  Enter / Esc: 閉じる"
+	if require("yazipane-report").view(lines, { title = "コピー・移動の結果", hint = hint }) and #paths > 0 then
+		select_only(paths)
+		return true
+	end
+	return false
+end
+
 -- ドラッグ中は yazi から drag イベントが続けて届くので、1 回だけ開始する
 local begin_drag = ya.sync(function(state)
 	if state.dragging then
@@ -277,6 +295,26 @@ end)
 
 local send_push = ya.sync(function() pub("yazipane-cd", tostring(cx.active.current.cwd)) end)
 local send_cd = ya.sync(function(_, url) pub("yazipane-cd", url) end)
+
+-- 表示中の項目だけに移動する。隠し項目や削除された項目で別フォルダへ移らない。
+local function reveal_visible_now(cwd, path)
+	if tostring(cx.active.current.cwd) ~= cwd then return false end
+	for _, f in ipairs(cx.active.current.files) do
+		if tostring(f.url) == path then
+			ya.emit("reveal", { path })
+			return true
+		end
+	end
+	return false
+end
+local reveal_visible = ya.sync(function(_, cwd, path) return reveal_visible_now(cwd, path) end)
+
+local request_peer_reveal = ya.sync(function(state, cwd, path)
+	state.reveal_request = (state.reveal_request or 0) + 1
+	state.reveal_response = nil
+	pub("yazipane-reveal", { id = state.reveal_request, cwd = cwd, path = path })
+end)
+local get_reveal_response = ya.sync(function(state) return state.reveal_response end)
 
 -- 片方だけ終了すると半分の画面が残るので、反対ペインにも終了を伝えてから自分も終了する
 local quit_both = ya.sync(function()
@@ -449,7 +487,7 @@ end
 local function peer_dest(allow_same)
 	local dest = peer_cwd()
 	if not dest then
-		notify("反対ペインの場所が分かりません", "error")
+		notify("反対ペインから応答がありません。起動を待って再試行し、続く場合は yazipane を起動し直してください", "error", 8)
 		return nil
 	end
 	if not allow_same then
@@ -539,11 +577,17 @@ local function transfer(action, confirm, targets)
 
 	local verb = action == "move" and "移動" or "コピー"
 	if confirm then
-		local what = #targets == 1 and base_name(targets[1]) or string.format("%d 件", #targets)
+		local visible, count = {}, 0
+		for _, f in ipairs(get_current_files()) do visible[f.url] = true end
+		for _, path in ipairs(targets) do if visible[path] then count = count + 1 end end
+		local lines = { string.format("対象: %d 件（一覧に表示中 %d 件、その他 %d 件）", #targets, count, #targets - count),
+			"送り先:", dest, "", "対象の例:" }
+		for i = 1, math.min(#targets, 3) do lines[#lines + 1] = targets[i] end
+		if #targets > 3 then lines[#lines + 1] = string.format("ほか %d 件", #targets - 3) end
 		local yes = ya.confirm {
-			pos = { "center", w = 64, h = 10 },
+			pos = { "center", w = 72, h = 14 },
 			title = "反対ペインへ" .. verb,
-			body = ui.Text(string.format("%s を\n%s\nへ%sします。", what, dest, verb)):wrap(ui.Wrap.YES),
+			body = ui.Text(table.concat(lines, "\n")):wrap(ui.Wrap.YES),
 		}
 		if not yes then
 			return
@@ -551,7 +595,9 @@ local function transfer(action, confirm, targets)
 	end
 
 	local code, out, err = run_exe(with_paths({ "--transfer", action, dest }, targets))
-	if notify_result("反対ペインへ" .. verb, code, out, err) then
+	local done = notify_result("反対ペインへ" .. verb, code, out, err)
+	local selected = code ~= nil and show_operation_details(out, true)
+	if done and not selected and not (out or ""):find("\n", 1, true) then
 		clear_selection()
 	end
 	if code == 0 or code == 4 or code == 6 then
@@ -590,8 +636,9 @@ local function compare()
 	for _, f in ipairs(get_current_files()) do visible[f.url] = true end
 	local current_label = SIDE == "right" and "右" or "左"
 	local peer_label = SIDE == "right" and "左" or "右"
-	local picks, lines = {}, {}
+	local lines, picks, pick_lines, destinations = {}, {}, {}, {}
 	for _, f in ipairs(ours) do
+		local previous = #lines
 		local p, cha_err = child_cha(dest, f.name)
 		---@cast cha_err any
 		if f.cha.is_dummy then
@@ -599,7 +646,10 @@ local function compare()
 		elseif not p then
 			if cha_err and cha_err.kind == "NotFound" then
 				lines[#lines + 1] = current_label .. "のみ  " .. f.name
-				if visible[tostring(f.url)] then picks[#picks + 1] = tostring(f.url) end
+				if visible[tostring(f.url)] then
+					picks[#picks + 1] = tostring(f.url)
+					pick_lines[lines[#lines]] = tostring(f.url)
+				end
 			else
 				lines[#lines + 1] = "情報を取得できない  " .. f.name
 			end
@@ -615,13 +665,18 @@ local function compare()
 			elseif a ~= b then
 				local newer = a > b
 				lines[#lines + 1] = (newer and current_label or peer_label) .. "が新しい  " .. f.name .. (size_diff and "（サイズも異なる）" or "")
-				if newer and visible[tostring(f.url)] then picks[#picks + 1] = tostring(f.url) end
+				if newer and visible[tostring(f.url)] then
+					picks[#picks + 1] = tostring(f.url)
+					pick_lines[lines[#lines]] = tostring(f.url)
+				end
 			elseif size_diff then
 				lines[#lines + 1] = "サイズが違う  " .. f.name
 			end
 		end
+		if #lines > previous then destinations[lines[#lines]] = { cwd = get_cwd(), path = tostring(f.url) } end
 	end
 	for _, f in ipairs(theirs) do
+		local previous = #lines
 		local p, cha_err = child_cha(get_cwd(), f.name)
 		---@cast cha_err any
 		if not p then
@@ -631,13 +686,53 @@ local function compare()
 				lines[#lines + 1] = "情報を取得できない  " .. f.name
 			end
 		end
+		if #lines > previous and not destinations[lines[#lines]] then destinations[lines[#lines]] = { cwd = dest, path = tostring(Url(dest):join(f.name)), peer = true } end
 	end
 	table.sort(lines)
 	if #lines == 0 then lines[1] = "直下の名前・種類・更新日時・サイズに差はありません（内容は比較しません）" end
-	if require("yazipane-report").view(lines) then
-		if #picks == 0 then return notify("こちら側で選択できる項目はありません") end
-		select_only(picks)
-		notify(string.format("こちらにしか無い / 新しい %d 件を選択しました（F5 で反対ペインへコピー）", #picks))
+	local groups = {
+		{ name = "すべて", lines = lines },
+		{ name = "左のみ", lines = {} }, { name = "右のみ", lines = {} },
+		{ name = "新旧", lines = {} }, { name = "種類・サイズ", lines = {} }, { name = "情報取得失敗", lines = {} },
+	}
+	for _, line in ipairs(lines) do
+		local group
+		if line:find("^左のみ") then group = 2
+		elseif line:find("^右のみ") then group = 3
+		elseif line:find("^左が新しい") or line:find("^右が新しい") then group = 4
+		elseif line:find("^種類が違う") or line:find("^サイズが違う") then group = 5
+		elseif line:find("^情報を取得できない") or line:find("^日時を取得できない") then group = 6 end
+		if group then groups[group].lines[#groups[group].lines + 1] = line end
+		if group ~= 5 and line:find("（サイズも異なる）", 1, true) then
+			groups[5].lines[#groups[5].lines + 1] = line
+		end
+	end
+	local selected, group, cursor = require("yazipane-report").view(lines, { groups = groups, navigation = true })
+	if selected then
+		local selected_picks, allowed = {}, {}
+		for _, line in ipairs(groups[group or 1].lines) do
+			if pick_lines[line] then allowed[pick_lines[line]] = true end
+		end
+		for _, path in ipairs(picks) do if allowed[path] then selected_picks[#selected_picks + 1] = path end end
+		if #selected_picks == 0 then return notify("こちら側で選択できる項目はありません") end
+		select_only(selected_picks)
+		notify(string.format("こちらにしか無い / 新しい %d 件を選択しました（F5 で反対ペインへコピー）", #selected_picks))
+	elseif cursor then
+		local target = destinations[groups[group or 1].lines[cursor]]
+		if not target then return end
+		if not target.peer then
+			if not reveal_visible(target.cwd, target.path) then notify("項目が表示されていないか、フォルダが変わりました", "warn") end
+			return
+		end
+		request_peer_reveal(target.cwd, target.path)
+		for _ = 1, 20 do
+			ya.sleep(0.025)
+			local response = get_reveal_response()
+			if response ~= nil then
+				return notify(response and "反対ペインに項目を表示しました" or "反対ペインの項目が表示されていないか、フォルダが変わりました", response and "info" or "warn")
+			end
+		end
+		notify("反対ペインから応答がありません", "warn")
 	end
 end
 
@@ -711,6 +806,7 @@ local function paste_clipboard()
 	-- 出力は "copy|move できた件数 スキップした件数 失敗した件数"
 	local kind = (out or ""):match("^(%a+) ")
 	notify_result(kind == "move" and "移動" or "貼り付け", code, out, err)
+	if code ~= nil then show_operation_details(out, false) end
 	if code == 0 or code == 4 or code == 6 then
 		ya.emit("plugin", { "yazipane", "free" })
 	end
@@ -723,18 +819,23 @@ local function drag()
 	end
 	-- 途中でエラーになってもドラッグ中のままにならないよう、必ず end_drag する
 	local ok, err = pcall(function()
-		local targets = get_menu_targets().paths
+		local result = get_menu_targets()
+		local targets = result.paths
 		if #targets == 0 then
 			return
 		end
-		local code, _, stderr = run_exe(with_paths({ "--drag" }, targets))
-		if code == 1 then
-			notify("ドラッグできません: " .. stderr, "error")
+		if result.skipped > 0 then
+			notify(string.format("別のフォルダにある %d 件はドラッグの対象外です", result.skipped), "warn", 5)
+		end
+		local code, out, stderr = run_exe(with_paths({ "--drag" }, targets))
+		if code ~= 0 and code ~= 3 and code ~= 4 then
+			notify("ドラッグできません: " .. failure(code, out, stderr), "error")
 		end
 	end)
 	end_drag()
 	if not ok then
 		dbg("drag failed: " .. tostring(err))
+		notify("ドラッグできません: " .. tostring(err), "error")
 	end
 end
 
@@ -826,6 +927,7 @@ local HELP = {
 	"Alt+D             ドライブを選んで移動",
 	"Alt+E             エクスプローラーで開く",
 	"!                 今のフォルダで Windows Terminal を開く",
+	"r                 複数選択時はエディタで一括リネーム（yazi）",
 	"",
 	"── 表示 ──",
 	"Alt+L             列の表示（2 画面用 / yazi 本来の 3 列）",
@@ -883,6 +985,13 @@ function M:setup()
 		end
 	end)
 	ps.sub_remote("yazipane-cd", function(url) ya.emit("cd", { url, raw = true }) end)
+	ps.sub_remote("yazipane-reveal", function(request)
+		if type(request) ~= "table" or type(request.cwd) ~= "string" or type(request.path) ~= "string" or type(request.id) ~= "number" then return end
+		pub("yazipane-reveal-response", { id = request.id, ok = reveal_visible_now(request.cwd, request.path) })
+	end)
+	ps.sub_remote("yazipane-reveal-response", function(response)
+		if type(response) == "table" and response.id == state.reveal_request and type(response.ok) == "boolean" then state.reveal_response = response.ok end
+	end)
 	ps.sub_remote("yazipane-preview", function(hide) apply_remote_preview(state, hide) end)
 	ps.sub_remote("yazipane-quit", function() ya.emit("quit", {}) end)
 
