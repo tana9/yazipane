@@ -1,5 +1,6 @@
 # ビルド成果物
 bin/
+dist/
 
 # Taskfile の変更検知用キャッシュ
 .task/

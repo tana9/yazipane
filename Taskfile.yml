@@ -120,7 +120,12 @@ tasks:
     cmds:
       - pwsh -NoProfile -File tools/make-versioninfo.ps1
 
+  package:
+    desc: 配布用の zip（exe・LICENSE・THIRD-PARTY-NOTICES）と scoop の定義を dist/ に作る（版は main.go と versioninfo.json）
+    cmds:
+      - pwsh -NoProfile -File tools/package.ps1
+
   clean:
-    desc: ビルドで作られたファイル（bin）を消す
+    desc: ビルドで作られたファイル（bin・dist）を消す
     cmds:
       - pwsh -NoProfile -File tools/clean.ps1

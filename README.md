@@ -10,6 +10,17 @@ WezTerm 上で [yazi](https://github.com/sxyazi/yazi) を左右 2 画面に並�
 動作を確認した組み合わせは Windows 上の yazi `26.9.1` と WezTerm `20240203-110809-5046fc22`。ほかの版では yazi の内部 UI や WezTerm の動作が異なる場合がある。
 Windows API の定義に使う go-win32api は 64-bit のみを公式のサポート・テスト対象としている。
 
+## インストール
+
+[GitHub Releases](https://github.com/tana9/yazipane/releases) の `yazipane-<版>-windows-amd64.zip`（64-bit 版のみ）を展開し、
+`yazipane.exe` を PATH の通ったフォルダに置く。zip には exe・LICENSE・THIRD-PARTY-NOTICES.md だけが入っている。
+
+[Scoop](https://scoop.sh/) を使う場合は、リリースに添付した定義から入れられる:
+
+```powershell
+scoop install https://github.com/tana9/yazipane/releases/latest/download/yazipane.json
+```
+
 ## ビルド
 
 [Go](https://go.dev/) 1.27 以降が必要（ビルド専用ツールチェーンのみで、Visual Studio Build Tools などは不要）。
@@ -22,7 +33,7 @@ go build -ldflags="-H=windowsgui -s -w" -o bin/yazipane.exe .
 （`lua/plugin_test.lua`。yazi の API を偽物に差し替えて操作ごとの動きを確かめる。`lua` が必要: `scoop install lua`）も実行する。
 Go のテストでは一時フォルダに exe をビルドし、サブコマンドの出力と終了コードも確認する。
 
-GitHub Actions の CI は push とプルリクエストで Windows 上の Go / Lua テスト、書式・静的チェック、ビルド確認を実行する。WezTerm を開くスモークテストと手動操作の確認は含まない。
+GitHub Actions の CI は push とプルリクエストで Windows 上の Go / Lua テスト、書式・静的チェック、ビルド確認を実行する（`v` で始まるタグの push では、下の「リリースの手順」のとおり配布物も作る）。WezTerm を開くスモークテストと手動操作の確認は含まない。
 
 ```
 go.mod
@@ -56,7 +67,12 @@ go.mod
 | `task stop` | 起動中の yazipane を終了（普段使いの WezTerm / yazi には触れない） |
 | `task icon` | アイコン（icon/yazipane.ico）の再生成 |
 | `task versioninfo` | exe に埋め込むアイコン・バージョン情報・マニフェスト（resource_windows_\*.syso）の再生成 |
-| `task clean` | ビルド成果物の削除 |
+| `task package` | 配布用の zip と scoop の定義を `dist/` に作る |
+| `task clean` | ビルド成果物（`bin/`・`dist/`）の削除 |
+
+リリースの手順: `main.go` の `version` と `versioninfo.json` の版を上げて `task versioninfo` を実行し、コミットしてから
+`v<版>` のタグを push する。`.github/workflows/release.yml` がテストの後に `tools/package.ps1` で zip と scoop の定義を作り、
+下書きのリリースに添付する（タグ・`main.go`・`versioninfo.json`・exe に埋め込まれた版が食い違うと失敗する）。内容を確かめてから GitHub の画面で公開する。
 
 yazipane.exe は WezTerm の終了まで待機するため、起動中は exe を上書きできない。ビルドし直すときは `task restart` を使う。
 
