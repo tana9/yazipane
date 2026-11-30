@@ -997,7 +997,9 @@ local function read_file(path)
 end
 
 local function remove_state_dir(dir)
-	os.remove(dir .. "\\preview.txt")
+	for _, name in ipairs { "preview.txt", "layout-left.txt", "layout-right.txt" } do
+		os.remove(dir .. "\\" .. name)
+	end
 	os.remove(dir)
 end
 
@@ -1032,6 +1034,52 @@ test("Alt+P: 保存が無ければプレビュー列を表示して起動する"
 	local dir = temp_state_dir()
 	load { env = { YAZIPANE_PEER = "2", YAZIPANE_STATE_DIR = dir } }
 	eq(table.concat(rt.mgr.ratio, ","), "0,3,2")
+	remove_state_dir(dir)
+end)
+
+test("Alt+L: 切り替えをペインごとに保存し、次回起動時に復元する", function()
+	local dir = temp_state_dir()
+	local env = { YAZIPANE_NATIVE_RATIO = "1,3,4", YAZIPANE_PEER = "2", YAZIPANE_SIDE = "left", YAZIPANE_STATE_DIR = dir }
+	local ctx = load { env = env }
+	ctx.run("layout-toggle")
+	eq(read_file(dir .. "\\layout-left.txt"), "single", "3 列表示を保存")
+	eq(read_file(dir .. "\\layout-right.txt"), nil, "反対ペインの分には書かない")
+
+	ctx = load { env = env }
+	eq(table.concat(rt.mgr.ratio, ","), "1,3,4", "3 列表示で起動する")
+	ctx.run("layout-toggle")
+	eq(table.concat(rt.mgr.ratio, ","), "0,3,2", "2 画面用の表示に戻せる")
+	eq(read_file(dir .. "\\layout-left.txt"), "dual", "2 画面用を保存")
+
+	load { env = env }
+	eq(table.concat(rt.mgr.ratio, ","), "0,3,2", "2 画面用の表示で起動する")
+	remove_state_dir(dir)
+end)
+
+test("Alt+L: プレビュー列を隠して 3 列表示で終了したら、両方を復元する", function()
+	local dir = temp_state_dir()
+	local env = { YAZIPANE_NATIVE_RATIO = "1,3,4", YAZIPANE_PEER = "2", YAZIPANE_SIDE = "left", YAZIPANE_STATE_DIR = dir }
+	local ctx = load { env = env }
+	ctx.run("preview")
+	ctx.run("layout-toggle")
+
+	ctx = load { env = env }
+	eq(table.concat(rt.mgr.ratio, ","), "1,3,4", "3 列表示で起動する")
+	ctx.run("layout-toggle")
+	eq(table.concat(rt.mgr.ratio, ","), "0,3,0", "2 画面用に戻すとプレビュー列は隠れている")
+	remove_state_dir(dir)
+end)
+
+test("Alt+L: WezTerm のズームによる切り替えと、ズーム中の Alt+L は保存しない", function()
+	local dir = temp_state_dir()
+	local ctx = load { env = { YAZIPANE_NATIVE_RATIO = "1,3,4", YAZIPANE_PEER = "2", YAZIPANE_SIDE = "left", YAZIPANE_STATE_DIR = dir } }
+	ctx.run("layout-single")
+	eq(read_file(dir .. "\\layout-left.txt"), nil, "ズームでは保存しない")
+	ctx.run("layout-toggle")
+	ctx.run("layout-toggle")
+	eq(read_file(dir .. "\\layout-left.txt"), nil, "ズーム中の Alt+L も保存しない")
+	ctx.run("layout-dual")
+	eq(read_file(dir .. "\\layout-left.txt"), "dual", "ズームを戻すと 2 画面用を保存")
 	remove_state_dir(dir)
 end)
 

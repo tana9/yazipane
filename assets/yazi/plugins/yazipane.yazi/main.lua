@@ -431,8 +431,9 @@ local function apply_remote_preview(state, hide)
 	end
 end
 
---- 1 画面（WezTerm でペインをズーム）なら普段の 3 列表示に、2 画面なら 2 画面用の表示に戻す
-local set_layout = ya.sync(function(state, mode)
+--- 普段の 3 列表示（"single"）か 2 画面用の表示（"dual"）にする（sync context）。
+--- mode が "toggle" なら反転する。切り替えた後の表示を返し、mode が不正なら nil。
+local function apply_layout(state, mode)
 	local r = rt.mgr.ratio
 	if mode == "toggle" then
 		mode = state.layout == "single" and "dual" or "single"
@@ -449,7 +450,54 @@ local set_layout = ya.sync(function(state, mode)
 		end
 		state.layout = "dual"
 	else
+		return nil
+	end
+	return mode
+end
+
+-- Alt+L で選んだ列の表示を次回起動時に復元するためのファイル（Alt+L はペインごとなので左右で別）
+local function layout_file()
+	return STATE_DIR and SIDE and (STATE_DIR .. "\\layout-" .. SIDE .. ".txt")
+end
+
+local function save_layout(mode)
+	local path = layout_file()
+	local f = path and io.open(path, "w")
+	if f then
+		f:write(mode)
+		f:close()
+	end
+end
+
+--- 前回 Alt+L で 3 列表示にして終了していれば、3 列表示で起動する（setup から restore_preview の後に呼ぶ）
+local function restore_layout(state)
+	local path = layout_file()
+	local f = path and io.open(path, "r")
+	if not f then
 		return
+	end
+	local saved = f:read("l")
+	f:close()
+	if saved == "single" then
+		apply_layout(state, "single")
+	end
+end
+
+--- layout-single / layout-dual: WezTerm でペインをズームした / 戻したときの通知
+--- layout-toggle: Alt+L
+--- ズーム中の表示は次回起動時に引き継がない（起動時は 2 画面）ので、ズーム中の切り替えは保存しない。
+local set_layout = ya.sync(function(state, action)
+	if action == "single" then
+		state.zoomed = true
+	elseif action == "dual" then
+		state.zoomed = false
+	end
+	local mode = apply_layout(state, action)
+	if not mode then
+		return
+	end
+	if not state.zoomed then
+		pcall(save_layout, mode)
 	end
 	local a = rt.mgr.ratio
 	dbg(string.format("layout %s -> ratio %s,%s,%s", mode, a[1], a[2], a[3]))
@@ -989,6 +1037,7 @@ function M:setup()
 	local ya_path = os.getenv("YAZIPANE_YA")
 	state.focused = SIDE == "left" and ya_path ~= nil and ya_path ~= ""
 	pcall(restore_preview, state)
+	pcall(restore_layout, state)
 
 	-- フォーカスの目印と空き容量は、それぞれ独立して登録する
 	pcall(function()
