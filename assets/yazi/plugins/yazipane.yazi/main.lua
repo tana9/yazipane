@@ -922,7 +922,7 @@ local function drag()
 	end
 end
 
---- ドライブの一覧から選んで移動する（Alt+D）。キーはドライブ名の英字。
+--- ドライブ・共有フォルダの一覧から選んで移動する（Alt+D）。キーはドライブ名の英字、共有フォルダは数字。
 local function choose_candidates(cands, title)
 	return require("yazipane-picker").choose(cands, title)
 end
@@ -935,6 +935,120 @@ local function folder_pairs()
 		get_cwd = get_cwd, send_cd = send_cd, side = SIDE,
 	}
 end
+-- 共有フォルダ（\\server\share）の行「\\server\share\t説明」を読む。
+-- 最後の行の説明が空だと、run_exe が末尾の空白としてタブも削るので、タブが無くても読む。
+local function parse_share(line)
+	return line:match("^(\\\\[^\\\t]+\\[^\t]+)\t?(.*)$")
+end
+
+-- Alt+D の一覧で共有に使うキー（ドライブは英字を使う）
+local SHARE_KEYS = "1234567890"
+-- サーバー・共有の一覧で使うキー
+local LIST_KEYS = "abcdefghijklmnopqrstuvwxyz0123456789"
+
+--- サーバーの共有を問い合わせて 1 つ選ばせ、そのパスを返す（やめたら nil）。
+local function choose_share_of(server)
+	notify("共有の一覧を問い合わせています: " .. server, "info", 2)
+	local code, out, err = run_exe({ "--shares", server })
+	if code ~= 0 then
+		notify(failure(code, out, err), "error")
+		return nil
+	end
+	local roots, cands = {}, {}
+	for line in out:gmatch("[^\r\n]+") do
+		local root, desc = parse_share(line)
+		if root and #cands < #LIST_KEYS then
+			roots[#roots + 1] = root
+			local name = root:match("([^\\]+)$")
+			cands[#cands + 1] = { on = LIST_KEYS:sub(#cands + 1, #cands + 1), desc = desc ~= "" and (name .. "  " .. desc) or name }
+		end
+	end
+	if #cands == 0 then
+		notify("共有フォルダが見つかりません: " .. server, "warn")
+		return nil
+	end
+	local i = choose_candidates(cands, roots[1]:match("^(\\\\[^\\]+)") .. " の共有")
+	return i and roots[i]
+end
+
+--- サーバー名を入力させる（やめたら nil）。\\server\share 以降まで入力されたら、それをそのまま返す。
+local function input_server()
+	local input, event = ya.input { title = "サーバー名（例: nas、\\\\nas）", pos = { "center", w = 50 } }
+	if event ~= 1 or not input then
+		return nil
+	end
+	input = input:match("^%s*(.-)%s*$")
+	return input ~= "" and input or nil
+end
+
+--- エクスプローラーの「ネットワーク」に出るコンピューターから 1 つ選ばせる（やめたら nil）。
+local function choose_network_computer()
+	notify("ネットワーク上のコンピューターを探しています…", "info", 3)
+	local code, out, err = run_exe({ "--network" })
+	if code ~= 0 then
+		notify(failure(code, out, err), "error")
+		return nil
+	end
+	local paths, cands = {}, {}
+	for line in out:gmatch("[^\r\n]+") do
+		local path, name = line:match("^(\\\\[^\\\t]+)\t?(.*)$")
+		if path and #cands < #LIST_KEYS then
+			paths[#paths + 1] = path
+			cands[#cands + 1] = { on = LIST_KEYS:sub(#cands + 1, #cands + 1), desc = name ~= "" and (path .. "  " .. name) or path }
+		end
+	end
+	if #cands == 0 then
+		notify("ネットワーク上のコンピューターが見つかりません（エクスプローラーの「ネットワーク」に何も出ない環境では探せません）", "warn", 5)
+		return nil
+	end
+	local i = choose_candidates(cands, "ネットワーク")
+	return i and paths[i]
+end
+
+--- Alt+D の「サーバーを指定…」: 知っているサーバー・ネットワークを探す・名前を入力 から選ばせ、
+--- そのサーバーの共有から選んだパスを返す（やめたら nil）。servers は \\server の一覧。
+local function choose_server_share(servers)
+	local cands = {}
+	for i = 1, math.min(#servers, #LIST_KEYS) do
+		cands[i] = { on = LIST_KEYS:sub(i, i), desc = servers[i] }
+	end
+	cands[#cands + 1] = { on = "/", desc = "ネットワーク上のコンピューターを探す…" }
+	cands[#cands + 1] = { on = "\\", desc = "名前を入力…" }
+	local i = choose_candidates(cands, "サーバー")
+	if not i then
+		return nil
+	end
+	local server
+	if i == #cands then
+		server = input_server()
+	elseif i == #cands - 1 then
+		server = choose_network_computer()
+	else
+		server = servers[i]
+	end
+	if not server then
+		return nil
+	end
+	if server:match("^\\\\[^\\]+\\[^\\]") then
+		return server
+	end
+	return choose_share_of(server)
+end
+
+--- --drives の出力から、知っているサーバー（\\server）を出てきた順に重複なく集める。
+--- 共有の行と、ドライブ文字を割り当てた共有の説明（「ネットワーク  \\server\share」）から拾う。
+local function known_servers(out)
+	local servers, seen = {}, {}
+	for line in out:gmatch("[^\r\n]+") do
+		local server = line:match("^(\\\\[^\\\t]+)\\") or line:match("^%a:\\\t.-(\\\\[^\\%s]+)\\")
+		if server and not seen[server:lower()] then
+			seen[server:lower()] = true
+			servers[#servers + 1] = server
+		end
+	end
+	return servers
+end
+
 local function drives()
 	if not require_exe() then
 		return
@@ -944,19 +1058,33 @@ local function drives()
 		return notify("ドライブの一覧を取得できません: " .. failure(code, out, err), "error")
 	end
 	local roots, cands = {}, {}
+	local shares = 0
 	for line in out:gmatch("[^\r\n]+") do
 		local root, desc = line:match("^(%a:\\)\t(.*)$")
 		if root then
 			roots[#roots + 1] = root
 			cands[#cands + 1] = { on = root:sub(1, 1):lower(), desc = root .. "  " .. desc }
+		else
+			root, desc = parse_share(line)
+			if root and shares < #SHARE_KEYS then
+				shares = shares + 1
+				roots[#roots + 1] = root
+				cands[#cands + 1] = { on = SHARE_KEYS:sub(shares, shares), desc = root .. "  " .. desc }
+			end
 		end
 	end
-	if #cands == 0 then
-		return notify("ドライブが見つかりません", "warn")
-	end
+	-- 一覧に無い共有は、サーバーを指定して選ぶ
+	cands[#cands + 1] = { on = "\\", desc = "サーバーを指定…" }
 	local i = choose_candidates(cands, "ドライブ")
-	if i then
-		ya.emit("cd", { roots[i], raw = true })
+	if not i then
+		return
+	end
+	local dest = roots[i]
+	if i == #cands then
+		dest = choose_server_share(known_servers(out))
+	end
+	if dest then
+		ya.emit("cd", { dest, raw = true })
 	end
 end
 
@@ -1007,7 +1135,7 @@ local HELP = {
 	"Ctrl+C / Ctrl+V   クリップボードへコピー / から貼り付け",
 	"Alt+X             クリップボードへ切り取り",
 	"右クリック / Shift+F10   右クリックメニュー",
-	"Alt+D             ドライブを選んで移動",
+	"Alt+D             ドライブ・共有フォルダを選んで移動",
 	"Alt+E             エクスプローラーで開く",
 	"!                 今のフォルダで Windows Terminal を開く",
 	"r                 複数選択時はエディタで一括リネーム（yazi）",

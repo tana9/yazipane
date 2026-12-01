@@ -10,7 +10,7 @@ prepend_keymap = [
 	{ on = "<A-i>", run = "plugin yazipane open-peer", desc = "カーソル位置のフォルダを反対ペインで開く" },
 	{ on = "<A-n>", run = "plugin yazipane new-window", desc = "同じ左右のフォルダで新しいウィンドウを開く" },
 	{ on = "<A-b>", run = "plugin yazipane folder-pairs", desc = "左右のフォルダの組を保存 / 復元 / 削除" },
-	{ on = "<A-d>",   run = "plugin yazipane drives", desc = "ドライブを選んで移動" },
+	{ on = "<A-d>",   run = "plugin yazipane drives", desc = "ドライブ・共有フォルダを選んで移動" },
 	{ on = "<A-e>",   run = "plugin yazipane explorer", desc = "今のフォルダをエクスプローラーで開く" },
 	{ on = "!",       run = "shell 'wt -d .' --orphan", desc = "今のフォルダで Windows Terminal を開く" },
 	{ on = "<S-F10>", run = "plugin yazipane menu-at-cursor", desc = "右クリックメニュー" },

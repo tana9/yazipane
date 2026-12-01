@@ -382,17 +382,142 @@ test("Alt+D: キャンセルしたら一覧を片付け、移動しない", func
 	eq(#ctx.emitted("cd"), 0, "移動しない")
 end)
 
+-- 候補は C:、D:、「サーバーを指定…」の 3 つ。その後ろの 4 = 上、5 = 下、6 = Enter
 test("Alt+D: 下矢印と Enter で次のドライブを選ぶ", function()
-	local ctx = yazipane { modal = true, which = { 4, 5 }, output = { stdout = "C:\\\tシステム\nD:\\\tデータ" } }
+	local ctx = yazipane { modal = true, which = { 5, 6 }, output = { stdout = "C:\\\tシステム\nD:\\\tデータ" } }
 	ctx.run("drives")
 	eq(ctx.emitted("cd")[1][1], "D:\\", "移動先")
 	eq(ctx.removed_modal, 1, "一覧を削除")
 end)
 
 test("Alt+D: 上下の端で選択は範囲外へ移動しない", function()
-	local ctx = yazipane { modal = true, which = { 3, 4, 4, 5 }, output = { stdout = "C:\\\tシステム\nD:\\\tデータ" } }
+	local top = yazipane { modal = true, which = { 4, 6 }, output = { stdout = "C:\\\tシステム\nD:\\\tデータ" } }
+	top.run("drives")
+	eq(top.emitted("cd")[1][1], "C:\\", "上の端")
+	-- 下の端は「サーバーを指定…」。続くサーバーの一覧（探す… / 名前を入力…）で 2 = 名前を入力
+	local bottom = yazipane { modal = true, which = { 5, 5, 5, 5, 6, 2 }, input = "\\\\nas\\photo",
+		output = { stdout = "C:\\\tシステム\nD:\\\tデータ" } }
+	bottom.run("drives")
+	eq(bottom.emitted("cd")[1][1], "\\\\nas\\photo", "下の端（サーバーを指定…）")
+end)
+
+test("Alt+D: 共有フォルダの行は数字キーで選び、最後にサーバーの指定を置く", function()
+	local ctx = yazipane { which = 2, output = { stdout = "C:\\\tシステム\nZ:\\\tネットワーク  \\\\nas\\z\n\\\\nas\\photo\t接続中" } }
 	ctx.run("drives")
-	eq(ctx.emitted("cd")[1][1], "D:\\", "移動先")
+	eq(ctx.which.cands[1].on, "c", "ドライブのキー")
+	eq(ctx.which.cands[2].on, "z", "ドライブは出力の順")
+	eq(ctx.which.cands[3].on, "1", "共有のキー")
+	eq(ctx.which.cands[3].desc, "\\\\nas\\photo  接続中", "共有の説明")
+	eq(ctx.which.cands[4].on, "\\", "サーバーの指定のキー")
+	eq(ctx.which.cands[4].desc, "サーバーを指定…")
+	eq(ctx.emitted("cd")[1][1], "Z:\\", "移動先")
+	ctx = yazipane { which = 2, output = { stdout = "C:\\\tシステム\n\\\\nas\\photo\t接続中" } }
+	ctx.run("drives")
+	eq(ctx.emitted("cd")[1][1], "\\\\nas\\photo", "共有へ移動")
+	ctx = yazipane { which = 1, output = { stdout = "\\\\" .. string.rep("s\\x\t\n\\\\", 11) .. "s\\x" } }
+	ctx.run("drives")
+	eq(#ctx.which.cands, 11, "共有は 10 件まで（＋サーバーの指定）")
+end)
+
+-- 以下、ドライブが C: だけのとき、Alt+D の 2 番目が「サーバーを指定…」。
+-- 知っているサーバーが無ければ、サーバーの一覧は 1 =「探す…」、2 =「名前を入力…」
+test("Alt+D: サーバー名を入力して、その共有を選んで移動する", function()
+	local ctx = yazipane { which = { 2, 2, 2 }, input = " \\\\nas ", output = function(args)
+		if args[1] == "--shares" then return { stdout = "\\\\nas\\photo\t写真\n\\\\nas\\work\t" } end
+		return { stdout = "C:\\\tシステム" }
+	end }
+	ctx.run("drives")
+	eq(ctx.commands[2], "--shares \\\\nas", "前後の空白を除いて問い合わせる")
+	eq(ctx.which.cands[1].desc, "photo  写真", "共有の名前と説明")
+	eq(ctx.which.cands[2].desc, "work", "説明の無い共有")
+	eq(ctx.emitted("cd")[1][1], "\\\\nas\\work", "移動先")
+end)
+
+test("Alt+D: 知っているサーバーを一覧から選び、探す・入力の項目を最後に置く", function()
+	-- Alt+D: C:、Z:、共有 3 つ、6 =「サーバーを指定…」。サーバーの一覧: a = \\FS、b = \\nas
+	local ctx = yazipane { which = { 6, 2, 1 }, output = function(args)
+		if args[1] == "--shares" then return { stdout = "\\\\nas\\photo\t" } end
+		return { stdout = "C:\\\tシステム\nZ:\\\tネットワーク  \\\\FS\\z\n\\\\nas\\photo\t接続中\n\\\\NAS\\work\t最近開いた\n\\\\FS\\b\t最近開いた" }
+	end }
+	ctx.run("drives")
+	eq(ctx.commands[2], "--shares \\\\nas", "選んだサーバーに問い合わせる")
+	eq(ctx.emitted("cd")[1][1], "\\\\nas\\photo", "移動先")
+	local servers = yazipane { which = { 5 }, output = { stdout = "C:\\\tシステム\nZ:\\\tネットワーク  \\\\FS\\z\n\\\\nas\\photo\t接続中\n\\\\NAS\\work\t最近開いた" } }
+	servers.run("drives")
+	local descs = {}
+	for i, c in ipairs(servers.which.cands) do descs[i] = c.on .. " " .. c.desc end
+	eq(table.concat(descs, " | "), "a \\\\FS | b \\\\nas | / ネットワーク上のコンピューターを探す… | \\ 名前を入力…", "サーバーの一覧")
+	eq(#servers.emitted("cd"), 0, "やめたら移動しない")
+end)
+
+test("Alt+D: ネットワーク上のコンピューターを探して選ぶ", function()
+	local ctx = yazipane { which = { 2, 1, 2, 1 }, output = function(args)
+		if args[1] == "--network" then return { stdout = "\\\\NAS\tナス\n\\\\PC\t" } end
+		if args[1] == "--shares" then return { stdout = "\\\\PC\\share\t" } end
+		return { stdout = "C:\\\tシステム" }
+	end }
+	ctx.run("drives")
+	eq(ctx.commands[2], "--network")
+	eq(ctx.commands[3], "--shares \\\\PC", "選んだコンピューターに問い合わせる")
+	eq(ctx.emitted("cd")[1][1], "\\\\PC\\share", "移動先")
+	eq(ctx.notes[1], "info:ネットワーク上のコンピューターを探しています…")
+end)
+
+test("Alt+D: ネットワーク上のコンピューターの表示名と、見つからないときの警告", function()
+	local ctx = yazipane { which = { 2, 1 }, output = function(args)
+		if args[1] == "--network" then return { stdout = "\\\\NAS\tナス\n\\\\PC" } end
+		return { stdout = "C:\\\tシステム" }
+	end }
+	ctx.run("drives")
+	eq(ctx.which.cands[1].desc, "\\\\NAS  ナス", "表示名")
+	eq(ctx.which.cands[2].desc, "\\\\PC", "表示名が無いとき")
+	eq(#ctx.emitted("cd"), 0, "やめたら移動しない")
+	ctx = yazipane { which = { 2, 1 }, output = function(args)
+		if args[1] == "--network" then return { stdout = "" } end
+		return { stdout = "C:\\\tシステム" }
+	end }
+	ctx.run("drives")
+	eq(ctx.notes[2], "warn:ネットワーク上のコンピューターが見つかりません（エクスプローラーの「ネットワーク」に何も出ない環境では探せません）")
+	ctx = yazipane { which = { 2, 1 }, output = function(args)
+		if args[1] == "--network" then return { code = 1, stderr = "ネットワークの一覧を取得できません" } end
+		return { stdout = "C:\\\tシステム" }
+	end }
+	ctx.run("drives")
+	eq(ctx.notes[2], "error:ネットワークの一覧を取得できません")
+end)
+
+test("Alt+D: 共有まで入力したら問い合わせずに移動する", function()
+	local ctx = yazipane { which = { 2, 2 }, input = "\\\\nas\\photo\\2024", output = { stdout = "C:\\\tシステム" } }
+	ctx.run("drives")
+	eq(#ctx.commands, 1, "--shares は呼ばない")
+	eq(ctx.emitted("cd")[1][1], "\\\\nas\\photo\\2024", "移動先")
+end)
+
+test("Alt+D: サーバーの指定をやめたら移動しない", function()
+	local ctx = yazipane { which = { 2 }, output = { stdout = "C:\\\tシステム" } }
+	ctx.run("drives")
+	eq(#ctx.commands, 1, "一覧でやめたら問い合わせない")
+	eq(#ctx.emitted("cd"), 0, "移動しない")
+	ctx = yazipane { which = { 2, 2 }, output = { stdout = "C:\\\tシステム" } }
+	ctx.run("drives")
+	eq(#ctx.commands, 1, "入力をやめたら問い合わせない")
+	eq(#ctx.emitted("cd"), 0, "移動しない")
+end)
+
+test("Alt+D: 共有の一覧を取れなければ通知し、無ければ警告する", function()
+	local ctx = yazipane { which = { 2, 2 }, input = "nas", output = function(args)
+		if args[1] == "--shares" then return { code = 1, stderr = "サーバーが見つかりません: nas" } end
+		return { stdout = "C:\\\tシステム" }
+	end }
+	ctx.run("drives")
+	eq(ctx.notes[2], "error:サーバーが見つかりません: nas")
+	eq(#ctx.emitted("cd"), 0, "移動しない")
+	ctx = yazipane { which = { 2, 2 }, input = "nas", output = function(args)
+		if args[1] == "--shares" then return { stdout = "" } end
+		return { stdout = "C:\\\tシステム" }
+	end }
+	ctx.run("drives")
+	eq(ctx.notes[2], "warn:共有フォルダが見つかりません: nas")
 end)
 
 test("Alt+B: 左右の順序で名前付きの組を保存する", function()

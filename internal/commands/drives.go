@@ -26,8 +26,8 @@ var (
 	procWNetGetConnectionW = mprDLL.NewProc("WNetGetConnectionW")
 )
 
-// List は --drives: ドライブの一覧を「ドライブ\t説明」の行で標準出力に書く
-// （yazi のプラグインがドライブの切り替えに使う）。
+// List は --drives: ドライブの一覧を「ドライブ\t説明」の行で標準出力に書き、続けて共有フォルダの候補を
+// 「\\server\share\t説明」の行で書く（yazi のプラグインがドライブの切り替えに使う）。
 func List(_ []string) int {
 	// メディアの無いドライブで「ディスクを挿入してください」のダイアログを出さない
 	windows.SetErrorMode(semFailCriticalErrors)
@@ -35,14 +35,31 @@ func List(_ []string) int {
 	if err != nil {
 		return writeCommandErr(common.Errorf("ドライブの一覧を取得できません"))
 	}
+	var mapped []string
 	for i := range 26 {
 		if mask&(1<<uint(i)) == 0 {
 			continue
 		}
 		root := string(rune('A'+i)) + `:\`
 		fmt.Fprintf(os.Stdout, "%s\t%s\n", root, describe(root))
+		if unc, ok := remoteName(root); ok {
+			mapped = append(mapped, unc)
+		}
+	}
+	for _, s := range listShareCandidates(mapped) {
+		fmt.Fprintf(os.Stdout, "%s\t%s\n", s.Root, oneLine(s.Desc))
 	}
 	return 0
+}
+
+// oneLine は改行やタブを空白にする（1 行 1 項目の出力を崩さないため）。
+func oneLine(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7F {
+			return ' '
+		}
+		return r
+	}, s)
 }
 
 // Free は --free <パス>: そのパスのドライブの空き容量を「空き 120 GB / 500 GB」の形で書く（ステータスバー用）。

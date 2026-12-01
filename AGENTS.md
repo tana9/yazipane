@@ -73,7 +73,7 @@ yazipane のコードを変更するエージェント向けの注意点。プ�
 
 - ユーザーの普段の yazi / WezTerm 設定には書き込まない。生成先は `%LOCALAPPDATA%\yazipane` 以下だけ。
 - `assets/` は exe にそのまま埋め込まれる（`//go:embed`）。改行は LF（`.gitattributes`）。
-- `--context-menu` / `--clipboard` / `--drag` / `--transfer` / `--paste` / `--drives` / `--free` は yazi のプラグインから呼ばれ、
+- `--context-menu` / `--clipboard` / `--drag` / `--transfer` / `--paste` / `--drives` / `--shares` / `--network` / `--free` は yazi のプラグインから呼ばれ、
   標準出力（UTF-8）で結果を返す（`main.go` の `pluginCommands` に一覧があり、実装は `internal/commands/`）。
   新しいサブコマンドは `pluginCommands` に 1 行足す。出力の形式や終了コードを変えるときは `main.lua` 側も合わせる。
   エラーは stderr にメッセージだけを書き、終了コードで知らせる。
