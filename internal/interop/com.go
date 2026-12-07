@@ -2,6 +2,7 @@ package interop
 
 import (
 	"fmt"
+	"runtime"
 	"syscall"
 	"unsafe"
 
@@ -18,6 +19,24 @@ func QueryInterface(obj unsafe.Pointer, iid *windows.GUID) (unsafe.Pointer, erro
 		return nil, err
 	}
 	return out, nil
+}
+
+// ComSession は呼び出し元のゴルーチンを今の OS スレッドに固定し、COM を STA で初期化する。
+// OLE（クリップボード・ドラッグ）が要らないシェルの COM（IShellLink、IEnumShellItems など）に使う。
+// 初期化に成功したとき（そのスレッドが初期化済みの S_FALSE を含む）は後始末の関数を返す。
+func ComSession() (func(), error) {
+	runtime.LockOSThread()
+	// x/sys/windows の CoInitializeEx は S_FALSE も error にするので、HRESULT として判定し直す
+	if err := windows.CoInitializeEx(0, windows.COINIT_APARTMENTTHREADED); err != nil {
+		if errno, ok := err.(syscall.Errno); !ok || Check(int32(errno)) != nil {
+			runtime.UnlockOSThread()
+			return nil, err
+		}
+	}
+	return func() {
+		windows.CoUninitialize()
+		runtime.UnlockOSThread()
+	}, nil
 }
 
 // Release は IUnknown::Release（vtable[2]）を呼ぶ。

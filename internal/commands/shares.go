@@ -1,8 +1,10 @@
 package commands
 
 // 共有フォルダ（\\server\share）の候補。Alt+D の一覧に、ドライブに続けて出す。
-// 一覧を開くたびに呼ばれるので、ネットワークに問い合わせるものは使わない（接続中の共有・
-// エクスプローラーの「ネットワークの場所」・yazipane の記録は、どれもこの PC の中だけで読める）。
+// 一覧を開くたびに呼ばれるので、サーバーに問い合わせるものは使わない（接続中の共有・
+// エクスプローラーの「ネットワークの場所」・yazipane の記録は、どれもこの PC に記録されたもの）。
+// ただし %APPDATA% がサーバー上にある環境（フォルダー リダイレクト）では「ネットワークの場所」の読み込みも
+// ネットワーク越しになるので、linkTimeout で諦めてドライブの一覧だけを返す。
 // サーバーの共有を問い合わせるのは、サーバーを指定されたとき（--shares）だけ。
 
 import (
@@ -10,7 +12,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -27,7 +28,6 @@ import (
 const (
 	resourceConnected = 1
 	resourceTypeDisk  = 1
-	errorNoMoreItems  = 259
 	errorMoreData     = 234
 
 	stypeMask          = 0xFF
@@ -35,18 +35,19 @@ const (
 	stypeSpecial       = 0x80000000
 	maxPreferredLength = 0xFFFFFFFF
 
-	slgpUNCPriority = 2
-
 	// shareTimeout はサーバーの共有の一覧を待つ時間。応答の無いサーバーでは SMB のタイムアウトまで待たされるため、先に諦める。
+	// main.lua の通知の表示時間もこれに合わせている。
 	shareTimeout = 8 * time.Second
+	// linkTimeout は「ネットワークの場所」のショートカットを読むのを待つ時間（Alt+D を開くたびに読む）。
+	linkTimeout = 1500 * time.Millisecond
 )
 
 var (
 	netapiDLL             = windows.NewLazySystemDLL("netapi32.dll")
 	procNetShareEnum      = netapiDLL.NewProc("NetShareEnum")
-	procWNetOpenEnumW     = mprDLL.NewProc("WNetOpenEnumW")
-	procWNetEnumResourceW = mprDLL.NewProc("WNetEnumResourceW")
-	procWNetCloseEnum     = mprDLL.NewProc("WNetCloseEnum")
+	procWNetOpenEnumW     = interop.Mpr.NewProc("WNetOpenEnumW")
+	procWNetEnumResourceW = interop.Mpr.NewProc("WNetEnumResourceW")
+	procWNetCloseEnum     = interop.Mpr.NewProc("WNetCloseEnum")
 
 	clsidShellLink = interop.GUID("{00021401-0000-0000-C000-000000000046}")
 )
@@ -64,7 +65,7 @@ type shareInfo1 struct {
 	Remark  *uint16
 }
 
-// shareCandidate は Alt+D の一覧に出す共有。Root は \\server\share（末尾の \ なし）。
+// shareCandidate は Alt+D の一覧に出す共有。Root は \\server\share か、その下のフォルダ（末尾の \ なし）。
 type shareCandidate struct {
 	Root string
 	Desc string
@@ -72,6 +73,16 @@ type shareCandidate struct {
 
 // shareRoot は UNC のパスから \\server\share の部分を取り出す。UNC でなければ ok=false。
 func shareRoot(p string) (string, bool) {
+	p, ok := uncPath(p)
+	if !ok {
+		return "", false
+	}
+	parts := strings.SplitN(p[2:], `\`, 3)
+	return `\\` + parts[0] + `\` + parts[1], true
+}
+
+// uncPath は UNC のパス（\\server\share 以下）を、前後の空白と末尾の \ を除いた形にする。UNC でなければ ok=false。
+func uncPath(p string) (string, bool) {
 	p = strings.TrimSpace(p)
 	if rest, ok := strings.CutPrefix(p, `\\?\UNC\`); ok {
 		p = `\\` + rest
@@ -79,31 +90,38 @@ func shareRoot(p string) (string, bool) {
 	if !strings.HasPrefix(p, `\\`) || strings.HasPrefix(p, `\\?\`) || strings.HasPrefix(p, `\\.\`) {
 		return "", false
 	}
+	p = strings.TrimRight(p, `\`)
 	parts := strings.SplitN(p[2:], `\`, 3)
 	if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
 		return "", false
 	}
-	return `\\` + parts[0] + `\` + parts[1], true
+	return p, true
 }
 
-// mergeShares は候補を出どころの順に並べ、同じ共有（大文字小文字を区別しない）と exclude にあるものを除く。
-// 同じ共有が複数の出どころにあるときは、先の説明を使う。
+// hiddenShare は名前が $ で終わる共有（IPC$、C$、print$ など、エクスプローラーにも出ない隠し共有）か。
+func hiddenShare(name string) bool {
+	return strings.HasSuffix(name, "$")
+}
+
+// mergeShares は候補を出どころの順に並べ、同じパス（大文字小文字を区別しない）と exclude にあるものを除く。
+// 同じパスが複数の出どころにあるときは、先の説明を使う。exclude はドライブ文字を割り当て済みの共有で、
+// 割り当て先そのものだけを除く（\\nas\photo\2024 を割り当てていても \\nas\photo は除かない）。
 func mergeShares(exclude []string, groups ...[]shareCandidate) []shareCandidate {
 	seen := map[string]bool{}
 	for _, e := range exclude {
-		if root, ok := shareRoot(e); ok {
-			seen[strings.ToLower(root)] = true
+		if p, ok := uncPath(e); ok {
+			seen[strings.ToLower(p)] = true
 		}
 	}
 	var list []shareCandidate
 	for _, g := range groups {
 		for _, c := range g {
-			root, ok := shareRoot(c.Root)
-			if !ok || seen[strings.ToLower(root)] {
+			p, ok := uncPath(c.Root)
+			if !ok || seen[strings.ToLower(p)] {
 				continue
 			}
-			seen[strings.ToLower(root)] = true
-			list = append(list, shareCandidate{Root: root, Desc: c.Desc})
+			seen[strings.ToLower(p)] = true
+			list = append(list, shareCandidate{Root: p, Desc: c.Desc})
 		}
 	}
 	return list
@@ -111,14 +129,26 @@ func mergeShares(exclude []string, groups ...[]shareCandidate) []shareCandidate 
 
 // listShareCandidates は Alt+D の一覧に出す共有を集める。mapped はドライブ文字を割り当て済みの共有（一覧に出ているので除く）。
 func listShareCandidates(mapped []string) []shareCandidate {
+	var locations []shareCandidate
+	if appData := os.Getenv("APPDATA"); appData != "" {
+		dir := filepath.Join(appData, `Microsoft\Windows\Network Shortcuts`)
+		list, timedOut, err := runWithTimeout(linkTimeout, func() ([]shareCandidate, error) {
+			return networkLocations(dir, resolveLinkTargets), nil
+		})
+		if timedOut || err != nil {
+			common.Write(fmt.Sprintf("drives: ネットワークの場所を読めない（時間切れ=%v）: %v", timedOut, err))
+		}
+		locations = list
+	}
 	return mergeShares(mapped,
 		connectedShares(),
-		networkLocations(filepath.Join(os.Getenv("APPDATA"), `Microsoft\Windows\Network Shortcuts`), resolveLinkTargets),
+		locations,
 		recentShares(os.Getenv("YAZIPANE_STATE_DIR")),
 	)
 }
 
 // connectedShares は接続中の共有（net use に出るもの）のうち、ドライブ文字の無いものを返す。
+// 共有の一覧を問い合わせたときなどにできる IPC$ への接続は除く。
 func connectedShares() []shareCandidate {
 	var handle windows.Handle
 	ret, _, _ := procWNetOpenEnumW.Call(resourceConnected, resourceTypeDisk, 0, 0, uintptr(unsafe.Pointer(&handle)))
@@ -135,6 +165,10 @@ func connectedShares() []shareCandidate {
 		ret, _, _ := procWNetEnumResourceW.Call(uintptr(handle), uintptr(unsafe.Pointer(&count)),
 			uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size)))
 		if ret == errorMoreData {
+			if size <= uint32(len(buf)) {
+				// 必要な大きさを返さないプロバイダーでは、同じ大きさで作り直しても進まない
+				return list
+			}
 			buf = make([]byte, size)
 			continue
 		}
@@ -146,12 +180,17 @@ func connectedShares() []shareCandidate {
 			if r.RemoteName == nil || (r.LocalName != nil && windows.UTF16PtrToString(r.LocalName) != "") {
 				continue
 			}
-			list = append(list, shareCandidate{Root: windows.UTF16PtrToString(r.RemoteName), Desc: "接続中"})
+			remote := windows.UTF16PtrToString(r.RemoteName)
+			if root, ok := shareRoot(remote); ok && hiddenShare(root) {
+				continue
+			}
+			list = append(list, shareCandidate{Root: remote, Desc: "接続中"})
 		}
 	}
 }
 
 // networkLocations はエクスプローラーの「ネットワークの場所」（dir の下のフォルダごとの target.lnk）から共有を集める。
+// リンク先が共有の中のフォルダでも、そのフォルダを候補にする（共有の根元は開けないこともあるため）。
 // resolve はショートカットのパスの一覧からリンク先を返す（読めなかったものは空文字列）。
 func networkLocations(dir string, resolve func([]string) []string) []shareCandidate {
 	entries, err := os.ReadDir(dir)
@@ -172,10 +211,11 @@ func networkLocations(dir string, resolve func([]string) []string) []shareCandid
 	}
 	var list []shareCandidate
 	for i, target := range resolve(links) {
-		if _, ok := shareRoot(target); !ok {
+		p, ok := uncPath(target)
+		if !ok {
 			continue
 		}
-		list = append(list, shareCandidate{Root: target, Desc: "ネットワークの場所  " + names[i]})
+		list = append(list, shareCandidate{Root: p, Desc: "ネットワークの場所  " + names[i]})
 	}
 	return list
 }
@@ -187,12 +227,17 @@ func resolveLinkTargets(links []string) []string {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runtime.LockOSThread()
-		defer runtime.UnlockOSThread()
-		if err := windows.CoInitializeEx(0, windows.COINIT_APARTMENTTHREADED); err != nil {
+		defer func() {
+			// ショートカットが読めないだけで、ドライブの一覧まで出なくならないようにする
+			if r := recover(); r != nil {
+				common.Write(fmt.Sprintf("drives: ショートカットを読めない: %v", r))
+			}
+		}()
+		end, err := interop.ComSession()
+		if err != nil {
 			return
 		}
-		defer windows.CoUninitialize()
+		defer end()
 		for i, link := range links {
 			targets[i], _ = linkTarget(link)
 		}
@@ -224,38 +269,45 @@ func linkTarget(link string) (string, error) {
 		return "", err
 	}
 	buf := make([]uint16, windows.MAX_LONG_PATH)
-	hr := shellLink.GetPath(&buf[0], int32(len(buf)), nil, slgpUNCPriority)
+	// フラグは 0（既定）。SLGP_UNCPRIORITY は Microsoft のドキュメントで「サポートされない」とされている
+	hr := shellLink.GetPath(&buf[0], int32(len(buf)), nil, 0)
 	if err := interop.Check(int32(hr)); err != nil {
 		return "", err
 	}
 	return windows.UTF16ToString(buf), nil
 }
 
-// recentShares は yazipane の記録（前回の左右のフォルダ・保存したフォルダの組）にある共有を返す。
+// recentShares は yazipane の記録（前回の左右のフォルダ・保存したフォルダの組）にある共有の根元を返す。
+// 開いたフォルダそのものではなく共有の根元にする（深いフォルダが候補に並ばないように）。
 func recentShares(stateDir string) []shareCandidate {
 	if stateDir == "" {
 		return nil
 	}
-	var list []shareCandidate
+	var paths []string
+	var descs []string
 	for _, side := range []string{"left", "right"} {
 		if data, err := os.ReadFile(filepath.Join(stateDir, "last-"+side+".txt")); err == nil {
-			list = append(list, shareCandidate{Root: string(data), Desc: "最近開いた"})
+			paths = append(paths, string(data))
+			descs = append(descs, "最近開いた")
 		}
 	}
-	pairs, err := ListPairs(filepath.Join(stateDir, "pairs"))
-	if err != nil {
-		return list
+	if pairs, err := ListPairs(filepath.Join(stateDir, "pairs")); err == nil {
+		for _, p := range pairs {
+			paths = append(paths, p.Left, p.Right)
+			descs = append(descs, "フォルダの組  "+p.Name, "フォルダの組  "+p.Name)
+		}
 	}
-	for _, p := range pairs {
-		list = append(list,
-			shareCandidate{Root: p.Left, Desc: "フォルダの組  " + p.Name},
-			shareCandidate{Root: p.Right, Desc: "フォルダの組  " + p.Name})
+	var list []shareCandidate
+	for i, p := range paths {
+		if root, ok := shareRoot(p); ok {
+			list = append(list, shareCandidate{Root: root, Desc: descs[i]})
+		}
 	}
 	return list
 }
 
 // Shares は --shares <サーバー>: そのサーバーが公開している共有フォルダを「\\server\share\t説明」の行で書く。
-// 管理用の共有（C$、ADMIN$、IPC$ など）とプリンターは除く。
+// 隠し共有（C$、ADMIN$、IPC$、print$ など名前が $ で終わるもの）とプリンターは除く。
 func Shares(args []string) int {
 	if len(args) != 1 {
 		return writeCommandErr(common.Errorf("使い方: --shares <サーバー>"))
@@ -264,27 +316,17 @@ func Shares(args []string) int {
 	if !ok {
 		return writeCommandErr(common.Errorf("サーバー名が正しくありません: %s", args[0]))
 	}
-	type result struct {
-		shares []shareEntry
-		err    error
-	}
-	ch := make(chan result, 1)
-	go func() {
-		s, err := enumShares(server)
-		ch <- result{s, err}
-	}()
-	select {
-	case r := <-ch:
-		if r.err != nil {
-			return writeCommandErr(r.err)
-		}
-		for _, s := range r.shares {
-			fmt.Fprintf(os.Stdout, `\\%s\%s`+"\t%s\n", server, oneLine(s.Name), oneLine(s.Remark))
-		}
-		return 0
-	case <-time.After(shareTimeout):
+	shares, timedOut, err := runWithTimeout(shareTimeout, func() ([]shareEntry, error) { return enumShares(server) })
+	if timedOut {
 		return writeCommandErr(common.Errorf("サーバーから応答がありません: %s", server))
 	}
+	if err != nil {
+		return writeCommandErr(err)
+	}
+	for _, s := range shares {
+		fmt.Fprintf(os.Stdout, `\\%s\%s`+"\t%s\n", server, oneLine(s.Name), oneLine(s.Remark))
+	}
+	return 0
 }
 
 // serverName は入力されたサーバー名（nas、\\nas、\\nas\ など）から名前だけを取り出す。
@@ -341,11 +383,12 @@ func enumShares(server string) ([]shareEntry, error) {
 	return diskShares(entries), nil
 }
 
-// diskShares はフォルダの共有（管理用の共有を除く）だけを名前順にして返す。
+// diskShares はフォルダの共有（隠し共有を除く）だけを名前順にして返す。
+// print$ のように管理用の印（STYPE_SPECIAL）が無い隠し共有もあるので、エクスプローラーと同じく名前でも除く。
 func diskShares(entries []shareEntry) []shareEntry {
 	var list []shareEntry
 	for _, e := range entries {
-		if e.Type&stypeMask != stypeDiskTree || e.Type&stypeSpecial != 0 || e.Name == "" {
+		if e.Type&stypeMask != stypeDiskTree || e.Type&stypeSpecial != 0 || e.Name == "" || hiddenShare(e.Name) {
 			continue
 		}
 		list = append(list, e)

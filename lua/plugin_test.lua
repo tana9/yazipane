@@ -417,6 +417,8 @@ test("Alt+D: 共有フォルダの行は数字キーで選び、最後にサー�
 	ctx = yazipane { which = 1, output = { stdout = "\\\\" .. string.rep("s\\x\t\n\\\\", 11) .. "s\\x" } }
 	ctx.run("drives")
 	eq(#ctx.which.cands, 11, "共有は 10 件まで（＋サーバーの指定）")
+	eq(ctx.which.cands[11].desc, "サーバーを指定…（ほか 2 件の共有はここから）", "出しきれない件数")
+	eq(#ctx.notes, 0, "開くたびに通知しない")
 end)
 
 -- 以下、ドライブが C: だけのとき、Alt+D の 2 番目が「サーバーを指定…」。
@@ -486,6 +488,18 @@ test("Alt+D: ネットワーク上のコンピューターの表示名と、見�
 	eq(ctx.notes[2], "error:ネットワークの一覧を取得できません")
 end)
 
+test("Alt+D: 一覧に出しきれない共有があれば知らせる", function()
+	local lines = {}
+	for i = 1, 40 do lines[i] = string.format("\\\\nas\\share%02d\t", i) end
+	local ctx = yazipane { which = { 2, 2 }, input = "nas", output = function(args)
+		if args[1] == "--shares" then return { stdout = table.concat(lines, "\n") } end
+		return { stdout = "C:\\\tシステム" }
+	end }
+	ctx.run("drives")
+	eq(#ctx.which.cands, 36, "キーのある分だけ")
+	eq(ctx.notes[2], "warn:共有フォルダ 40 件のうち 36 件だけを表示しています。ほかは「サーバーを指定…」→「名前を入力…」で \\\\server\\share まで入力してください")
+end)
+
 test("Alt+D: 共有まで入力したら問い合わせずに移動する", function()
 	local ctx = yazipane { which = { 2, 2 }, input = "\\\\nas\\photo\\2024", output = { stdout = "C:\\\tシステム" } }
 	ctx.run("drives")
@@ -525,8 +539,44 @@ test("Alt+B: 左右の順序で名前付きの組を保存する", function()
 	ctx.run("folder-pairs")
 	eq(ctx.modal.title, "フォルダの組", "操作の一覧の見出し")
 	eq(ctx.commands[1], "--pairs list")
-	eq(ctx.commands[2], "--pairs save 仕事 C:\\left D:\\right")
+	eq(ctx.commands[2], "--pairs exists 仕事")
+	eq(ctx.commands[3], "--pairs save 仕事 C:\\left D:\\right")
 	eq(ctx.notes[1], "info:フォルダの組を保存しました: 仕事")
+end)
+
+test("Alt+B: 同じ名前かどうかは yazipane.exe に判定させ、同じなら上書きを確認する", function()
+	local function output(args)
+		if args[2] == "exists" then return { stdout = "yes" } end
+		return { stdout = "Ｗｏｒｋ\tC:\\a\tD:\\b" }
+	end
+	local ctx = yazipane { modal = true, which = { 1 }, input = "ｗｏｒｋ", confirm = false,
+		cwd = "C:\\left", peer_cwd = "D:\\right", output = output }
+	ctx.run("folder-pairs")
+	eq(ctx.commands[2], "--pairs exists ｗｏｒｋ")
+	eq(#ctx.commands, 2, "上書きしないなら保存しない")
+	ctx = yazipane { modal = true, which = { 1 }, input = "ｗｏｒｋ",
+		cwd = "C:\\left", peer_cwd = "D:\\right", output = output }
+	ctx.run("folder-pairs")
+	eq(ctx.commands[3], "--pairs save ｗｏｒｋ C:\\left D:\\right", "上書きを確認したら保存する")
+end)
+
+test("Alt+B: 同じ名前かどうか確かめられなければ保存しない", function()
+	local ctx = yazipane { modal = true, which = { 1 }, input = "仕事", cwd = "C:\\left", peer_cwd = "D:\\right",
+		output = function(args)
+			if args[2] == "exists" then return { code = 1, stderr = "保存先が指定されていません" } end
+			return { stdout = "" }
+		end }
+	ctx.run("folder-pairs")
+	eq(#ctx.commands, 2)
+	eq(ctx.notes[1], "error:保存できません: 保存先が指定されていません")
+end)
+
+test("Alt+B: 読めずに除いた組があれば一覧を出しつつ警告する", function()
+	local ctx = yazipane { modal = true, which = { 2, 1 },
+		output = { stdout = "仕事\tC:\\left\tD:\\right", stderr = "読めない組のファイルが 1 件あるため、一覧から除きました: X:\\pairs" } }
+	ctx.run("folder-pairs")
+	eq(ctx.notes[1], "warn:読めない組のファイルが 1 件あるため、一覧から除きました: X:\\pairs")
+	eq(ctx.emitted("cd")[1][1], "C:\\left", "一覧から開ける")
 end)
 
 test("Alt+B: 保存した組を両ペインに復元する", function()
@@ -588,7 +638,7 @@ test("Alt+B: 右ペインからでも左右の順序を保つ", function()
 	local ctx = yazipane { modal = true, which = { 1 }, input = "仕事", cwd = "D:\\right", peer_cwd = "C:\\left",
 		env = { YAZIPANE_EXE = "yazipane.exe", YAZIPANE_PEER = "2", YAZIPANE_SIDE = "right" } }
 	ctx.run("folder-pairs")
-	eq(ctx.commands[2], "--pairs save 仕事 C:\\left D:\\right")
+	eq(ctx.commands[3], "--pairs save 仕事 C:\\left D:\\right")
 end)
 
 test("Alt+B: 保存されたフォルダが無ければどちらも移動しない", function()
@@ -672,6 +722,18 @@ test("Alt+C: こちらにしか無いもの・こちらの方が新しいファ�
 	eq(table.concat(revealed, ","), "C:\\work\\only.txt,C:\\work\\newer.txt", "選択したファイル")
 	eq(#ctx.emitted("toggle"), 2, "選択した数")
 	eq(ctx.notes[1], "info:こちらにしか無い / 新しい 2 件を選択しました（F5 で反対ペインへコピー）")
+end)
+
+test("Alt+C: FAT32 の 2 秒単位の日時の差は同じとみなす", function()
+	local ctx = yazipane { report_select = false, files = { file("copied.txt", 100.4), file("edited.txt", 103) },
+		peer_files = {
+			{ name = "copied.txt", cha = { is_dir = false, mtime = 102 } },
+			{ name = "edited.txt", cha = { is_dir = false, mtime = 100 } },
+		} }
+	ctx.run("compare")
+	local report = table.concat(ctx.report, "\n")
+	assert(not report:find("copied.txt", 1, true), report)
+	assert(report:find("左が新しい  edited.txt", 1, true), report)
 end)
 
 test("Alt+C: 左右それぞれの差とサイズ差を一覧にし、閉じても選択を変えない", function()
@@ -1241,6 +1303,17 @@ test("古い通知と別の問い合わせへの応答は転送先に使わな�
 	ctx.run("copy-now")
 	eq(#ctx.commands, 0, "古いパスで実行しない")
 	eq(ctx.notes[#ctx.notes], "error:反対ペインから応答がありません。起動を待って再試行し、続く場合は yazipane を起動し直してください")
+end)
+
+test("反対ペインの返事が 0.5 秒より遅れても待って使う", function()
+	local sleeps = 0
+	local ctx = yazipane { no_peer_response = true, hovered = file("a.txt"), on_sleep = function(c)
+		sleeps = sleeps + 1
+		-- 1 回 0.025 秒なので、30 回目は約 0.75 秒後（以前の上限 0.5 秒を超える）
+		if sleeps == 30 then c.remote["yazipane-response"]({ id = c.state.peer_request, cwd = "D:\\slow" }) end
+	end }
+	ctx.run("copy-now")
+	eq(ctx.commands[2], "--transfer copy D:\\slow C:\\work\\a.txt")
 end)
 
 test("2 ペイン: 古い応答の後に今回の応答を配送する", function()

@@ -7,9 +7,9 @@ package commands
 import (
 	"fmt"
 	"os"
-	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -35,42 +35,57 @@ type networkComputer struct {
 }
 
 // Network は --network: ネットワーク上のコンピューターを「\\名前\t表示名」の行で書く。
+// networkTimeout までに探し終わらなければ、それまでに見つかったものを書く（1 台も無ければエラー）。
 func Network(_ []string) int {
-	type result struct {
-		list []networkComputer
-		err  error
+	found := &computerList{}
+	_, timedOut, err := runWithTimeout(networkTimeout, func() (struct{}, error) {
+		return struct{}{}, enumNetwork(found)
+	})
+	list := found.sorted()
+	if err != nil {
+		return writeCommandErr(err)
 	}
-	ch := make(chan result, 1)
-	go func() {
-		list, err := enumNetwork()
-		ch <- result{list, err}
-	}()
-	select {
-	case r := <-ch:
-		if r.err != nil {
-			return writeCommandErr(r.err)
+	if timedOut {
+		common.Write(fmt.Sprintf("network: 時間切れ（%d 台）", len(list)))
+		if len(list) == 0 {
+			return writeCommandErr(common.Errorf("ネットワーク上のコンピューターを探しきれませんでした"))
 		}
-		for _, c := range r.list {
-			fmt.Fprintf(os.Stdout, "%s\t%s\n", oneLine(c.Path), oneLine(c.Name))
-		}
-		return 0
-	case <-time.After(networkTimeout):
-		return writeCommandErr(common.Errorf("ネットワーク上のコンピューターを探しきれませんでした"))
 	}
+	for _, c := range list {
+		fmt.Fprintf(os.Stdout, "%s\t%s\n", oneLine(c.Path), oneLine(c.Name))
+	}
+	return 0
 }
 
-// enumNetwork は「ネットワーク」フォルダの項目を列挙する（シェルの COM なので専用の OS スレッドで STA にする）。
-func enumNetwork() ([]networkComputer, error) {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	if err := windows.CoInitializeEx(0, windows.COINIT_APARTMENTTHREADED); err != nil {
-		return nil, err
-	}
-	defer windows.CoUninitialize()
+// computerList は見つかったコンピューター。探している途中でも読めるよう、排他して足す。
+type computerList struct {
+	mu   sync.Mutex
+	list []networkComputer
+}
 
-	failed := func(error) ([]networkComputer, error) {
-		return nil, common.Errorf("ネットワークの一覧を取得できません")
+func (l *computerList) add(c networkComputer) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.list = append(l.list, c)
+}
+
+func (l *computerList) sorted() []networkComputer {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return sortComputers(slices.Clone(l.list))
+}
+
+// enumNetwork は「ネットワーク」フォルダの項目を列挙して found に足す（シェルの COM なので専用の OS スレッドで STA にする）。
+func enumNetwork(found *computerList) error {
+	failed := func(error) error {
+		return common.Errorf("ネットワークの一覧を取得できません")
 	}
+	end, err := interop.ComSession()
+	if err != nil {
+		return failed(err)
+	}
+	defer end()
+
 	var folder *win32.IShellItem
 	fid := syscall.GUID(folderIDNetwork)
 	if err := interop.Check(int32(win32.SHGetKnownFolderItem(&fid, 0, 0, &win32.IID_IShellItem, unsafe.Pointer(&folder)))); err != nil {
@@ -85,7 +100,6 @@ func enumNetwork() ([]networkComputer, error) {
 	}
 	defer items.Release()
 
-	var list []networkComputer
 	for {
 		var item *win32.IShellItem
 		var fetched uint32
@@ -96,10 +110,10 @@ func enumNetwork() ([]networkComputer, error) {
 		name := displayName(item, win32.SIGDN_NORMALDISPLAY)
 		item.Release()
 		if c, ok := computerOf(path, name); ok {
-			list = append(list, c)
+			found.add(c)
 		}
 	}
-	return sortComputers(list), nil
+	return nil
 }
 
 // displayName は IShellItem の名前を読む（読めなければ空文字列）。
@@ -126,9 +140,19 @@ func computerOf(path, name string) (networkComputer, bool) {
 }
 
 // sortComputers は名前順にし、同じコンピューター（大文字小文字を区別しない）を 1 つにする。
+// 同じコンピューターが表示名の有る・無いで重なったら、表示名の有るほうを残す。
 func sortComputers(list []networkComputer) []networkComputer {
 	slices.SortFunc(list, func(a, b networkComputer) int {
-		return strings.Compare(strings.ToLower(a.Path), strings.ToLower(b.Path))
+		if c := strings.Compare(strings.ToLower(a.Path), strings.ToLower(b.Path)); c != 0 {
+			return c
+		}
+		if (a.Name == "") != (b.Name == "") {
+			if a.Name != "" {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.Path+"\t"+a.Name, b.Path+"\t"+b.Name)
 	})
 	return slices.CompactFunc(list, func(a, b networkComputer) bool {
 		return strings.EqualFold(a.Path, b.Path)

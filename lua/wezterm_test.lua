@@ -211,7 +211,7 @@ test("自動 1 画面: 一瞬だけのもの・yazi が裏で起動するもの�
 	ctx.update()
 	l.fg = "yazi.exe"
 	ctx.update()
-	for _, name in ipairs({ "git.exe", "file.exe", "yazipane.exe", "ya.exe" }) do
+	for _, name in ipairs({ "git.exe", "file.exe", "yazipane.exe", "ya.exe", "fd.exe", "rg.exe", "7z.exe", "ffmpeg.exe" }) do
 		l.fg = name
 		ctx.update()
 		ctx.update()

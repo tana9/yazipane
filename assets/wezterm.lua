@@ -162,10 +162,15 @@ local function dbg(msg)
   end
 end
 
--- yazi が裏で一瞬だけ起動するもの（プレビュー、Git の状態、yazipane.exe のサブコマンドなど）は数えない
+-- yazi が裏で一瞬だけ起動するもの（プレビュー、Git の状態、yazipane.exe のサブコマンドなど）は数えない。
+-- 検索（fd / rg）やプレビュー（yazi の既定の previewer が使う 7z / ffmpeg / magick など）は、
+-- 大きなフォルダやファイルでは数秒続くことがあり、数えると開いている間だけ 1 画面になってしまう。
 local BACKGROUND = {
   ['yazi.exe'] = true, ['ya.exe'] = true, ['yazipane.exe'] = true, ['git.exe'] = true, ['file.exe'] = true,
   ['conhost.exe'] = true, ['openconsole.exe'] = true,
+  ['fd.exe'] = true, ['rg.exe'] = true, ['zoxide.exe'] = true,
+  ['7z.exe'] = true, ['7zz.exe'] = true, ['ffmpeg.exe'] = true, ['ffprobe.exe'] = true, ['magick.exe'] = true,
+  ['pdftoppm.exe'] = true, ['resvg.exe'] = true, ['jq.exe'] = true, ['chafa.exe'] = true,
 }
 -- 前面が yazi 以外になってから 1 画面にするまでの回数（定期的な確認の間隔ごと。一瞬のものを除くため）
 local BUSY_CHECKS = 2

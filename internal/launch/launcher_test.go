@@ -247,6 +247,14 @@ func TestParseOptions_フラグとフォルダを分ける(t *testing.T) {
 	}
 }
 
+func TestParseOptions_ドライブの右クリックで壊れた末尾の区切りを戻す(t *testing.T) {
+	// "%V" の "C:\" は、Windows の引数の規則で C:" として届く
+	got := parseOptions([]string{`C:"`, `D:\work`})
+	if strings.Join(got.Dirs, "|") != `C:\|D:\work` {
+		t.Fatalf("got %+v", got)
+	}
+}
+
 func TestBuildEnvironment_起動ごとの値を渡しデバッグの値は引き継がない(t *testing.T) {
 	base := []string{"PATH=C:\\bin", "YAZIPANE_LOG_DIR=C:\\old", "YAZIPANE_DEBUG=1", "OTHER=x"}
 	env := buildEnvironment(base, envVars{

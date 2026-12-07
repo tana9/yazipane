@@ -20,6 +20,27 @@ func testQueryInterface(self unsafe.Pointer, iid *windows.GUID, out *unsafe.Poin
 	return 0
 }
 
+func TestComSession_同じスレッドで重ねて初期化しても成功する(t *testing.T) {
+	done := make(chan error, 1)
+	go func() {
+		end, err := ComSession()
+		if err != nil {
+			done <- err
+			return
+		}
+		defer end()
+		// 2 回目は S_FALSE（初期化済み）になる。x/sys/windows はこれを error で返すが、成功として扱う
+		inner, err := ComSession()
+		if err == nil {
+			inner()
+		}
+		done <- err
+	}()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestQueryInterface_Goの引数と戻り値を渡す(t *testing.T) {
 	testVtable[0] = windows.NewCallback(testQueryInterface)
 	testObject[0] = uintptr(unsafe.Pointer(&testVtable[0]))

@@ -37,10 +37,20 @@ func parseOptions(rawArgs []string) launcherOptions {
 		case "--reuse":
 			opts.Reuse = true
 		default:
-			opts.Dirs = append(opts.Dirs, a)
+			opts.Dirs = append(opts.Dirs, restoreTrailingBackslash(a))
 		}
 	}
 	return opts
+}
+
+// restoreTrailingBackslash は、エクスプローラーの右クリック（"%V"）から "C:\" が渡されたときに、
+// Windows の引数の規則で末尾の \" が引用符として読まれて C:" になったものを C:\ に戻す。
+// フォルダ名に " は使えないので、末尾の " は必ずこの形から来ている。
+func restoreTrailingBackslash(arg string) string {
+	if before, ok := strings.CutSuffix(arg, `"`); ok {
+		return before + `\`
+	}
+	return arg
 }
 
 // Run はランチャーの本体。assets は exe に埋め込んだ assets/ 以下。version はログに残すバージョン文字列。

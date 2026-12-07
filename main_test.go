@@ -86,6 +86,21 @@ func Testサブコマンド_exeの入出力(t *testing.T) {
 	if code != 0 || out != "仕事\t"+tmp+"\t"+tmp+"\n" || stderr != "" {
 		t.Fatalf("pairs list: %d %q %q", code, out, stderr)
 	}
+	code, out, stderr = run("--pairs", "exists", "仕事")
+	if code != 0 || out != "yes\n" || stderr != "" {
+		t.Fatalf("pairs exists: %d %q %q", code, out, stderr)
+	}
+	code, out, stderr = run("--pairs", "exists", "遊び")
+	if code != 0 || out != "no\n" || stderr != "" {
+		t.Fatalf("pairs exists（無い）: %d %q %q", code, out, stderr)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "pairs", "BROKEN.txt"), []byte("名前だけ\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	code, out, stderr = run("--pairs", "list")
+	if code != 0 || out != "仕事\t"+tmp+"\t"+tmp+"\n" || !strings.Contains(stderr, "1 件") {
+		t.Fatalf("pairs list（壊れたファイル）: %d %q %q", code, out, stderr)
+	}
 	code, out, stderr = run("--pairs", "delete", "存在しない")
 	if code != 1 || out != "" || stderr == "" {
 		t.Fatalf("pairs エラー: %d %q %q", code, out, stderr)

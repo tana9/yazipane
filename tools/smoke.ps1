@@ -25,17 +25,19 @@ if (-not (Get-Command ya -ErrorAction SilentlyContinue)) { throw 'ya.exe が見�
 
 $results = [System.Collections.Generic.List[object]]::new()
 
-# 条件が満たされるまで最大 $timeout 秒待って判定する
-function Test-Step([string]$name, [scriptblock]$condition, [double]$timeout = 5) {
+# 条件が満たされるまで最大 $timeout 秒待って判定する。満たされればすぐ次へ進むので、長くしても成功時は遅くならない。
+# マシンが重いときは、yazipane.exe を起動するコピー / 移動や画面の更新に 4〜5 秒かかることがあり、
+# 5 秒では実行ごとに違う項目がときどき失敗していた（2026-12-06）。所要時間は結果の Seconds 列で見られる。
+function Test-Step([string]$name, [scriptblock]$condition, [double]$timeout = 15) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     do {
         if (& $condition) {
-            $results.Add([pscustomobject]@{ Test = $name; Result = 'OK' })
+            $results.Add([pscustomobject]@{ Test = $name; Result = 'OK'; Seconds = [math]::Round($sw.Elapsed.TotalSeconds, 1) })
             return
         }
         Start-Sleep -Milliseconds 200
     } while ($sw.Elapsed.TotalSeconds -lt $timeout)
-    $results.Add([pscustomobject]@{ Test = $name; Result = 'NG' })
+    $results.Add([pscustomobject]@{ Test = $name; Result = 'NG'; Seconds = [math]::Round($sw.Elapsed.TotalSeconds, 1) })
 }
 
 function Send-Emit([uint64]$id, [string[]]$action) {
@@ -51,10 +53,10 @@ try {
     $env:YAZIPANE_TEST_SESSION = $testSession
     $launcher = Start-Process -FilePath $exe -ArgumentList '--debug', "`"$L`"", "`"$R`"" -PassThru
 
-    # yazi が 2 つ起動するまで待つ（普段の WezTerm 設定の読み込みで数秒かかる）
+    # yazi が 2 つ起動するまで待つ（普段の WezTerm 設定の読み込みで数秒かかる。マシンが重いと 30 秒を超えたことがある）
     $yazis = @()
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    while ($yazis.Count -lt 2 -and $sw.Elapsed.TotalSeconds -lt 30) {
+    while ($yazis.Count -lt 2 -and $sw.Elapsed.TotalSeconds -lt 90) {
         Start-Sleep -Milliseconds 500
         $yazis = @(Get-CimInstance Win32_Process -Filter "Name='yazi.exe'" |
             Where-Object { $_.CommandLine -like "*$work*" -and $_.CommandLine -match '--client-id (\d+)' })
@@ -69,7 +71,7 @@ try {
     Start-Sleep 2   # プラグインの初期化と、ペイン同士の接続を待つ
 
     # 起動直後は yazi がタイトルを設定するまで時間がかかることがある（マシンが重いときや、カバレッジを測る Debug のビルド）
-    Test-Step 'ウィンドウタイトルに左右のフォルダ名' { (& $title) -match 'left\s+│\s+right' } 15
+    Test-Step 'ウィンドウタイトルに左右のフォルダ名' { (& $title) -match 'left\s+│\s+right' } 30
     Test-Step '左右のペイン位置をクライアント ID ごとに記録する' {
         (Test-Path -LiteralPath (Join-Path $state "pane-$left.txt")) -and
         (Test-Path -LiteralPath (Join-Path $state "pane-$right.txt"))
@@ -116,9 +118,10 @@ try {
     # エディタは人によって違うので、数秒で終わるコマンドを yazi の shell --block で開いて確かめる。
     $env:WEZTERM_UNIX_SOCKET = Join-Path $env:USERPROFILE ".local\share\wezterm\gui-sock-$wez"
     $anyZoomed = { @(wezterm cli list --format json | ConvertFrom-Json | Where-Object is_zoomed).Count -gt 0 }
-    Send-Emit $left shell, 'ping -n 5 127.0.0.1', '--block'
-    Test-Step 'エディタなど（shell --block）を開いている間は 1 画面' { & $anyZoomed } 5
-    Test-Step '閉じたら 2 画面に戻る' { -not (& $anyZoomed) } 10
+    # 1 画面になったことを、コマンドが終わる前（約 9 秒）に確かめる
+    Send-Emit $left shell, 'ping -n 10 127.0.0.1', '--block'
+    Test-Step 'エディタなど（shell --block）を開いている間は 1 画面' { & $anyZoomed } 8
+    Test-Step '閉じたら 2 画面に戻る' { -not (& $anyZoomed) } 25
 
     # 1 画面 / 2 画面の切り替え（Ctrl+Shift+Z）は WezTerm に任せている。WezTerm 側で切り替えても yazi の列が追従する
     $leftPane = (wezterm cli list --format json | ConvertFrom-Json | Where-Object { $_.cwd -like '*left*' } | Select-Object -First 1).pane_id
@@ -195,11 +198,18 @@ try {
     wezterm cli send-text --pane-id $leftPane --no-paste ([string][char]9)
     Test-Step 'Alt+C: 右のみの分類を表示する' { (wezterm cli get-text --pane-id $leftPane) -match 'Tab: 右のみ' }
     wezterm cli send-text --pane-id $leftPane --no-paste ([string][char]13)
-    Test-Step 'Alt+C: 反対側の項目を表示する' { (wezterm cli get-text --pane-id $leftPane) -match '反対ペインに項目を表示しました' }
+    # 結果の通知は数秒で消え、マシンが重いと画面から読み損ねるので、プラグインのログでも確かめる
+    Test-Step 'Alt+C: 反対側の項目を表示する' {
+        (Select-String -Path $plog -Pattern 'compare peer reveal true' -Quiet) -or
+        (wezterm cli get-text --pane-id $leftPane) -match '反対ペインに項目を表示しました'
+    }
     Send-Emit $left plugin, yazipane, compare
     Test-Step 'Alt+C: 選択の前に一覧を再表示する' { (wezterm cli get-text --pane-id $leftPane) -match '左のみ\s+compare-left.txt' }
     wezterm cli send-text --pane-id $leftPane --no-paste 's'
-    Test-Step 'Alt+C: S でこちら側の項目を選択する' { (wezterm cli get-text --pane-id $leftPane) -match '選択しました' }
+    Test-Step 'Alt+C: S でこちら側の項目を選択する' {
+        (Select-String -Path $plog -Pattern 'compare selected \d+' -Quiet) -or
+        (wezterm cli get-text --pane-id $leftPane) -match '選択しました'
+    }
     Send-Emit $left plugin, yazipane, copy-now
     Test-Step 'Alt+C: 複数選択した差分を F5 でコピーできる' {
         (Test-Path -LiteralPath (Join-Path $R 'compare-left.txt')) -and
@@ -316,12 +326,17 @@ try {
     Test-Step 'q: 両方のペインとウィンドウが終了する' {
         -not (Get-Process -Id $wez -ErrorAction SilentlyContinue) -and
         -not (Get-CimInstance Win32_Process -Filter "Name='yazi.exe'" | Where-Object { $_.CommandLine -like "*$work*" })
-    } 10
+    } 20
 }
 finally {
     if (Test-Path -LiteralPath $pairFile) { Remove-Item -LiteralPath $pairFile -Force }
-    # 失敗して残ったウィンドウを閉じる
-    if ($wez) { Stop-Process -Id $wez -ErrorAction SilentlyContinue }
+    # 失敗して残ったウィンドウを閉じる。起動を待つ途中で失敗すると $wez が分からないので、
+    # このテストの作業フォルダ・状態フォルダを引数に持つプロセス（yazipane.exe / wezterm-gui.exe / yazi.exe）を探して終了する
+    $leftovers = @(Get-CimInstance Win32_Process | Where-Object {
+        $_.CommandLine -and ($_.CommandLine -like "*$work*" -or $_.CommandLine -like "*$testSession*")
+    })
+    foreach ($p in $leftovers) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+    foreach ($p in $leftovers) { Wait-Process -Id $p.ProcessId -Timeout 10 -ErrorAction SilentlyContinue }
     $env:YAZIPANE_TEST_SESSION = $oldTestSession
     $resolvedRoot = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'yazipane/smoke'))
     $resolvedState = [IO.Path]::GetFullPath($state)

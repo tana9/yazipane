@@ -109,6 +109,51 @@ func TestFolderPairs_名前付きで保存し上書きと削除ができる(t *t
 	}
 }
 
+func TestFolderPairs_壊れたファイルは飛ばして一覧と保存を続ける(t *testing.T) {
+	tmp := t.TempDir()
+	left := mkTestDir(t, tmp, "left")
+	right := mkTestDir(t, tmp, "right")
+	dir := filepath.Join(tmp, "pairs")
+	if err := os.MkdirAll(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "BROKEN.txt"), []byte("名前だけ\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := SavePair(dir, "仕事", left, right); err != nil {
+		t.Fatal(err)
+	}
+	pairs, skipped, err := readPairs(dir)
+	if err != nil || skipped != 1 || len(pairs) != 1 || pairs[0] != (Pair{"仕事", left, right}) {
+		t.Fatalf("got %v, skipped %d, err %v", pairs, skipped, err)
+	}
+}
+
+func TestPairExists_英字以外の大文字小文字も同じ名前とみなす(t *testing.T) {
+	tmp := t.TempDir()
+	dir := filepath.Join(tmp, "pairs")
+	if err := SavePair(dir, "Ｗｏｒｋ", tmp, tmp); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]bool{"ｗｏｒｋ": true, "Ｗｏｒｋ": true, "work": false, "仕事": false} {
+		if got, err := PairExists(dir, name); err != nil || got != want {
+			t.Errorf("%s: got %v, err %v", name, got, err)
+		}
+	}
+	if _, err := PairExists(dir, ""); err == nil {
+		t.Fatal("空の名前でエラーにならない")
+	}
+}
+
+func TestPairExists_旧版のファイルも上書き対象として見つける(t *testing.T) {
+	tmp := t.TempDir()
+	dir := filepath.Join(tmp, "pairs")
+	writeLegacyPair(t, dir, "Work", tmp, tmp)
+	if got, err := PairExists(dir, "Work"); err != nil || !got {
+		t.Fatalf("got %v, err %v", got, err)
+	}
+}
+
 func TestFolderPairs_不正な名前や存在しないフォルダは保存しない(t *testing.T) {
 	tmp := t.TempDir()
 	dir := filepath.Join(tmp, "pairs")

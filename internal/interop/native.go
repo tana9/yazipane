@@ -25,6 +25,7 @@ var (
 	Ole32    = windows.NewLazySystemDLL("ole32.dll")
 	Shell32  = windows.NewLazySystemDLL("shell32.dll")
 	Kernel32 = windows.NewLazySystemDLL("kernel32.dll")
+	Mpr      = windows.NewLazySystemDLL("mpr.dll")
 )
 
 // パッケージ内で使う短い別名

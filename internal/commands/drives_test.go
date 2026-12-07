@@ -26,8 +26,14 @@ func TestFormatSize_容量を単位つきで表す(t *testing.T) {
 
 func TestDescribe_システムドライブは空き容量を含む(t *testing.T) {
 	root := os.Getenv("SystemDrive") + `\`
-	text := describe(root)
-	if !strings.Contains(text, "空き") {
-		t.Errorf("describe(%q) = %q、「空き」を含まない", root, text)
+	text, unc := describe(root)
+	if !strings.Contains(text, "空き") || unc != "" {
+		t.Errorf("describe(%q) = %q, %q、「空き」を含まないか、割り当て先がある", root, text, unc)
+	}
+}
+
+func TestOneLine_改行とタブを空白にする(t *testing.T) {
+	if got := oneLine("a\tb\r\nc"); got != "a b  c" {
+		t.Fatalf("got %q", got)
 	}
 }

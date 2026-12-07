@@ -9,6 +9,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/tana9/yazipane/internal/common"
+	"github.com/tana9/yazipane/internal/interop"
 )
 
 const (
@@ -19,12 +20,11 @@ const (
 	driveRAMDisk   = 6
 
 	semFailCriticalErrors = 0x1
+
+	errorConnectionUnavail = 1201
 )
 
-var (
-	mprDLL                 = windows.NewLazySystemDLL("mpr.dll")
-	procWNetGetConnectionW = mprDLL.NewProc("WNetGetConnectionW")
-)
+var procWNetGetConnectionW = interop.Mpr.NewProc("WNetGetConnectionW")
 
 // List は --drives: ドライブの一覧を「ドライブ\t説明」の行で標準出力に書き、続けて共有フォルダの候補を
 // 「\\server\share\t説明」の行で書く（yazi のプラグインがドライブの切り替えに使う）。
@@ -41,8 +41,9 @@ func List(_ []string) int {
 			continue
 		}
 		root := string(rune('A'+i)) + `:\`
-		fmt.Fprintf(os.Stdout, "%s\t%s\n", root, describe(root))
-		if unc, ok := remoteName(root); ok {
+		desc, unc := describe(root)
+		fmt.Fprintf(os.Stdout, "%s\t%s\n", root, desc)
+		if unc != "" {
 			mapped = append(mapped, unc)
 		}
 	}
@@ -85,10 +86,11 @@ func diskFreeSpace(dir string) (free, total uint64, err error) {
 	return free, total, err
 }
 
-func describe(root string) string {
+// describe はドライブの説明と、ネットワーク ドライブなら割り当て先（\\server\share。それ以外は空）を返す。
+func describe(root string) (desc, unc string) {
 	p, err := windows.UTF16PtrFromString(root)
 	if err != nil {
-		return "ドライブ"
+		return "ドライブ", ""
 	}
 	driveType := windows.GetDriveType(p)
 	var kind string
@@ -107,15 +109,16 @@ func describe(root string) string {
 		kind = "ドライブ"
 	}
 	if driveType == driveRemote {
+		// 割り当てを問い合わせるのはネットワーク ドライブだけ（WNetGetConnection はプロバイダーを順に問い合わせる）
 		if unc, ok := remoteName(root); ok {
-			return kind + "  " + unc
+			return kind + "  " + unc, unc
 		}
-		return kind
+		return kind, ""
 	}
 
 	label, ok := volumeLabel(root)
 	if !ok {
-		return kind + "（メディアなし）"
+		return kind + "（メディアなし）", ""
 	}
 	name := kind
 	if label != "" {
@@ -124,7 +127,7 @@ func describe(root string) string {
 	if free, total, err := diskFreeSpace(root); err == nil && total > 0 {
 		name = fmt.Sprintf("空き %s / %s  %s", formatSize(free), formatSize(total), name)
 	}
-	return name
+	return name, ""
 }
 
 func volumeLabel(root string) (string, bool) {
@@ -139,6 +142,8 @@ func volumeLabel(root string) (string, bool) {
 	return windows.UTF16ToString(buf), true
 }
 
+// remoteName はドライブに割り当てた共有を返す。保存された割り当てで今は未接続のもの
+// （ERROR_CONNECTION_UNAVAIL。エクスプローラーで赤い × が付くもの）も、割り当て先は返る。
 func remoteName(root string) (string, bool) {
 	local := strings.TrimRight(root, `\`)
 	p, err := windows.UTF16PtrFromString(local)
@@ -152,10 +157,11 @@ func remoteName(root string) (string, bool) {
 		uintptr(unsafe.Pointer(&buf[0])),
 		uintptr(unsafe.Pointer(&length)),
 	)
-	if ret != 0 {
+	if ret != 0 && ret != errorConnectionUnavail {
 		return "", false
 	}
-	return windows.UTF16ToString(buf), true
+	name := windows.UTF16ToString(buf)
+	return name, name != ""
 }
 
 // formatSize はバイト数を単位つきの文字列にする（例: "1.5 KB"）。

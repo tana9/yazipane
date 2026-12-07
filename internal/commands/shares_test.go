@@ -42,10 +42,20 @@ func TestShareRoot_UNCのパスから共有の根元を取り出す(t *testing.T
 
 func TestMergeShares_重複と割り当て済みの共有を除き先の説明を使う(t *testing.T) {
 	got := mergeShares([]string{`\\nas\mapped`},
-		[]shareCandidate{{Root: `\\nas\work`, Desc: "接続中"}, {Root: `\\NAS\Mapped`, Desc: "接続中"}},
-		[]shareCandidate{{Root: `\\nas\WORK\sub`, Desc: "最近開いた"}, {Root: `C:\local`, Desc: "最近開いた"}, {Root: `\\srv\b\x`, Desc: "最近開いた"}},
+		[]shareCandidate{{Root: `\\nas\work`, Desc: "接続中"}, {Root: `\\NAS\Mapped\`, Desc: "接続中"}},
+		[]shareCandidate{{Root: `\\nas\WORK`, Desc: "最近開いた"}, {Root: `C:\local`, Desc: "最近開いた"}, {Root: `\\srv\b\x\`, Desc: "ネットワークの場所  x"}},
 	)
-	want := []shareCandidate{{Root: `\\nas\work`, Desc: "接続中"}, {Root: `\\srv\b`, Desc: "最近開いた"}}
+	want := []shareCandidate{{Root: `\\nas\work`, Desc: "接続中"}, {Root: `\\srv\b\x`, Desc: "ネットワークの場所  x"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestMergeShares_サブフォルダの割り当てでは共有の根元を除かない(t *testing.T) {
+	got := mergeShares([]string{`\\fs\dept\team`},
+		[]shareCandidate{{Root: `\\fs\dept`, Desc: "最近開いた"}, {Root: `\\fs\dept\team`, Desc: "ネットワークの場所  チーム"}},
+	)
+	want := []shareCandidate{{Root: `\\fs\dept`, Desc: "最近開いた"}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
@@ -65,7 +75,7 @@ func TestNetworkLocations_ショートカットの先が共有のものだけを
 	if err := os.Mkdir(filepath.Join(dir, "空"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	targets := map[string]string{"写真": `\\nas\photo`, "FTP": "ftp://example", "壊れた": ""}
+	targets := map[string]string{"写真": `\\nas\photo\2024\`, "FTP": "ftp://example", "壊れた": ""}
 	var asked []string
 	got := networkLocations(dir, func(links []string) []string {
 		asked = links
@@ -78,7 +88,8 @@ func TestNetworkLocations_ショートカットの先が共有のものだけを
 	if len(asked) != 3 {
 		t.Errorf("読んだショートカット: %v", asked)
 	}
-	want := []shareCandidate{{Root: `\\nas\photo`, Desc: "ネットワークの場所  写真"}}
+	// リンク先が共有の中のフォルダなら、そのフォルダへ移動する
+	want := []shareCandidate{{Root: `\\nas\photo\2024`, Desc: "ネットワークの場所  写真"}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
@@ -136,6 +147,7 @@ func TestRecentShares_前回のフォルダから共有を拾う(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "last-right.txt"), []byte(`C:\work`), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// 開いたフォルダそのものではなく、共有の根元にする
 	got := mergeShares(nil, recentShares(dir))
 	want := []shareCandidate{{Root: `\\nas\photo`, Desc: "最近開いた"}}
 	if !slices.Equal(got, want) {
@@ -167,12 +179,13 @@ func TestDiskShares_フォルダの共有だけを名前順にする(t *testing.
 		{Name: "printer", Type: 1},
 		{Name: "Archive", Type: stypeDiskTree, Remark: "古いもの"},
 		{Name: "hidden$", Type: stypeDiskTree},
+		{Name: "print$", Type: stypeDiskTree, Remark: "Printer Drivers"},
 	})
 	var names []string
 	for _, s := range got {
 		names = append(names, s.Name)
 	}
-	if !slices.Equal(names, []string{"Archive", "hidden$", "work"}) {
+	if !slices.Equal(names, []string{"Archive", "work"}) {
 		t.Fatalf("got %v", names)
 	}
 }
@@ -183,11 +196,5 @@ func TestShares_サーバー名の誤りはエラーにする(t *testing.T) {
 	}
 	if code := Shares([]string{`\\nas\share`}); code != 1 {
 		t.Errorf("共有まで含む: %d", code)
-	}
-}
-
-func TestOneLine_改行とタブを空白にする(t *testing.T) {
-	if got := oneLine("a\tb\r\nc"); got != "a b  c" {
-		t.Fatalf("got %q", got)
 	}
 }

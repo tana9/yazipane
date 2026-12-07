@@ -550,19 +550,28 @@ end)
 
 -- ==== 5. 反対ペインとの連携 ====
 
+-- 反対ペインの返事を待つ上限（秒）と確かめる間隔。普段は数十ミリ秒で返るが、マシンが重いと
+-- 0.5 秒では足りず、応答なしとして F5 / F6 などを中止していた。返事が来ればすぐ戻るので、長くしても普段は遅くならない。
+local PEER_WAIT, PEER_POLL = 2, 0.025
+
+--- 反対ペインの返事を待つ。get が nil 以外を返したらその値、上限までに来なければ nil。
+local function wait_peer(get)
+	for _ = 1, math.ceil(PEER_WAIT / PEER_POLL) do
+		ya.sleep(PEER_POLL)
+		local value = get()
+		if value ~= nil then
+			return value
+		end
+	end
+	return nil
+end
+
 -- 相手のカレントディレクトリを取得する。
 -- yazi のタブ切り替えなどで通知が漏れても正しい場所を使えるよう、毎回問い合わせて返事を待つ。
 -- 返事が来なければ操作を中止する（最後の通知は古い可能性がある）。
 local function peer_cwd()
 	request_peer_cwd()
-	for _ = 1, 20 do
-		ya.sleep(0.025)
-		local fresh = get_fresh_peer_cwd()
-		if fresh then
-			return fresh
-		end
-	end
-	return nil
+	return wait_peer(function() return get_fresh_peer_cwd() or nil end)
 end
 
 --- 反対ペインの場所。分からなければ通知して nil。
@@ -688,6 +697,10 @@ local function transfer(action, confirm, targets)
 	end
 end
 
+-- 更新日時をこの秒数までの差なら同じとみなす。FAT32 は 2 秒単位、exFAT は 10 ミリ秒単位でしか日時を持たないので、
+-- NTFS からコピーしたファイルでも完全には一致しない（robocopy の /FFT と同じ考え方）。
+local MTIME_TOLERANCE = 2
+
 --- 反対ペインと比べて、こちらにしか無いもの・こちらの方が新しいファイルを選択する（Alt+C）。
 --- そのまま F5 を押せば、反対ペインに足りないものをコピーできる。サブフォルダの中までは比べない。
 local function compare()
@@ -745,7 +758,7 @@ local function compare()
 			local size_diff = f.cha.len ~= nil and p.len ~= nil and f.cha.len ~= p.len
 			if not a or not b then
 				lines[#lines + 1] = "日時を取得できない  " .. f.name .. (size_diff and "（サイズも異なる）" or "")
-			elseif a ~= b then
+			elseif math.abs(a - b) > MTIME_TOLERANCE then
 				local newer = a > b
 				lines[#lines + 1] = (newer and current_label or peer_label) .. "が新しい  " .. f.name .. (size_diff and "（サイズも異なる）" or "")
 				if newer and visible[tostring(f.url)] then
@@ -799,6 +812,8 @@ local function compare()
 		for _, path in ipairs(picks) do if allowed[path] then selected_picks[#selected_picks + 1] = path end end
 		if #selected_picks == 0 then return notify("こちら側で選択できる項目はありません") end
 		select_only(selected_picks)
+		-- 通知は数秒で消えるので、スモークテストはログでも確かめる
+		dbg(string.format("compare selected %d", #selected_picks))
 		notify(string.format("こちらにしか無い / 新しい %d 件を選択しました（F5 で反対ペインへコピー）", #selected_picks))
 	elseif cursor then
 		local target = destinations[groups[group or 1].lines[cursor]]
@@ -808,14 +823,10 @@ local function compare()
 			return
 		end
 		request_peer_reveal(target.cwd, target.path)
-		for _ = 1, 20 do
-			ya.sleep(0.025)
-			local response = get_reveal_response()
-			if response ~= nil then
-				return notify(response and "反対ペインに項目を表示しました" or "反対ペインの項目が表示されていないか、フォルダが変わりました", response and "info" or "warn")
-			end
-		end
-		notify("反対ペインから応答がありません", "warn")
+		local response = wait_peer(get_reveal_response)
+		if response == nil then return notify("反対ペインから応答がありません", "warn") end
+		dbg("compare peer reveal " .. tostring(response))
+		notify(response and "反対ペインに項目を表示しました" or "反対ペインの項目が表示されていないか、フォルダが変わりました", response and "info" or "warn")
 	end
 end
 
@@ -922,7 +933,7 @@ local function drag()
 	end
 end
 
---- ドライブ・共有フォルダの一覧から選んで移動する（Alt+D）。キーはドライブ名の英字、共有フォルダは数字。
+--- 候補から 1 つ選ばせ、その番号を返す（yazipane-picker。キャンセルなら nil）。title は枠の上辺に出す見出し。
 local function choose_candidates(cands, title)
 	return require("yazipane-picker").choose(cands, title)
 end
@@ -946,23 +957,38 @@ local SHARE_KEYS = "1234567890"
 -- サーバー・共有の一覧で使うキー
 local LIST_KEYS = "abcdefghijklmnopqrstuvwxyz0123456789"
 
+-- 問い合わせ中の通知の表示秒数。yazipane.exe が待つ時間（--shares は 8 秒、--network は 10 秒）より長くし、
+-- 待っている間に通知が消えて、失敗したと思って操作を繰り返さないようにする。
+local SHARES_WAIT, NETWORK_WAIT = 9, 11
+
+--- 一覧に出しきれなかったときに知らせる（キーが足りない分は黙って捨てない）
+local function notify_truncated(what, total, shown)
+	if total > shown then
+		notify(string.format("%s %d 件のうち %d 件だけを表示しています。ほかは「サーバーを指定…」→「名前を入力…」で \\\\server\\share まで入力してください", what, total, shown), "warn", 8)
+	end
+end
+
 --- サーバーの共有を問い合わせて 1 つ選ばせ、そのパスを返す（やめたら nil）。
 local function choose_share_of(server)
-	notify("共有の一覧を問い合わせています: " .. server, "info", 2)
+	notify("共有の一覧を問い合わせています: " .. server, "info", SHARES_WAIT)
 	local code, out, err = run_exe({ "--shares", server })
 	if code ~= 0 then
 		notify(failure(code, out, err), "error")
 		return nil
 	end
-	local roots, cands = {}, {}
+	local roots, cands, total = {}, {}, 0
 	for line in out:gmatch("[^\r\n]+") do
 		local root, desc = parse_share(line)
+		if root then
+			total = total + 1
+		end
 		if root and #cands < #LIST_KEYS then
 			roots[#roots + 1] = root
 			local name = root:match("([^\\]+)$")
 			cands[#cands + 1] = { on = LIST_KEYS:sub(#cands + 1, #cands + 1), desc = desc ~= "" and (name .. "  " .. desc) or name }
 		end
 	end
+	notify_truncated("共有フォルダ", total, #cands)
 	if #cands == 0 then
 		notify("共有フォルダが見つかりません: " .. server, "warn")
 		return nil
@@ -983,20 +1009,24 @@ end
 
 --- エクスプローラーの「ネットワーク」に出るコンピューターから 1 つ選ばせる（やめたら nil）。
 local function choose_network_computer()
-	notify("ネットワーク上のコンピューターを探しています…", "info", 3)
+	notify("ネットワーク上のコンピューターを探しています…", "info", NETWORK_WAIT)
 	local code, out, err = run_exe({ "--network" })
 	if code ~= 0 then
 		notify(failure(code, out, err), "error")
 		return nil
 	end
-	local paths, cands = {}, {}
+	local paths, cands, total = {}, {}, 0
 	for line in out:gmatch("[^\r\n]+") do
 		local path, name = line:match("^(\\\\[^\\\t]+)\t?(.*)$")
+		if path then
+			total = total + 1
+		end
 		if path and #cands < #LIST_KEYS then
 			paths[#paths + 1] = path
 			cands[#cands + 1] = { on = LIST_KEYS:sub(#cands + 1, #cands + 1), desc = name ~= "" and (path .. "  " .. name) or path }
 		end
 	end
+	notify_truncated("コンピューター", total, #cands)
 	if #cands == 0 then
 		notify("ネットワーク上のコンピューターが見つかりません（エクスプローラーの「ネットワーク」に何も出ない環境では探せません）", "warn", 5)
 		return nil
@@ -1012,6 +1042,7 @@ local function choose_server_share(servers)
 	for i = 1, math.min(#servers, #LIST_KEYS) do
 		cands[i] = { on = LIST_KEYS:sub(i, i), desc = servers[i] }
 	end
+	notify_truncated("サーバー", #servers, #cands)
 	cands[#cands + 1] = { on = "/", desc = "ネットワーク上のコンピューターを探す…" }
 	cands[#cands + 1] = { on = "\\", desc = "名前を入力…" }
 	local i = choose_candidates(cands, "サーバー")
@@ -1049,6 +1080,7 @@ local function known_servers(out)
 	return servers
 end
 
+--- ドライブ・共有フォルダの一覧から選んで移動する（Alt+D）。キーはドライブ名の英字、共有フォルダは数字。
 local function drives()
 	if not require_exe() then
 		return
@@ -1058,7 +1090,7 @@ local function drives()
 		return notify("ドライブの一覧を取得できません: " .. failure(code, out, err), "error")
 	end
 	local roots, cands = {}, {}
-	local shares = 0
+	local shares, share_total = 0, 0
 	for line in out:gmatch("[^\r\n]+") do
 		local root, desc = line:match("^(%a:\\)\t(.*)$")
 		if root then
@@ -1066,6 +1098,9 @@ local function drives()
 			cands[#cands + 1] = { on = root:sub(1, 1):lower(), desc = root .. "  " .. desc }
 		else
 			root, desc = parse_share(line)
+			if root then
+				share_total = share_total + 1
+			end
 			if root and shares < #SHARE_KEYS then
 				shares = shares + 1
 				roots[#roots + 1] = root
@@ -1073,8 +1108,13 @@ local function drives()
 			end
 		end
 	end
-	-- 一覧に無い共有は、サーバーを指定して選ぶ
-	cands[#cands + 1] = { on = "\\", desc = "サーバーを指定…" }
+	-- 一覧に無い共有は、サーバーを指定して選ぶ。共有の候補は件数を超えやすいので、開くたびに通知はせず、
+	-- 出しきれなかった件数をこの項目に添える
+	local server_desc = "サーバーを指定…"
+	if share_total > shares then
+		server_desc = string.format("サーバーを指定…（ほか %d 件の共有はここから）", share_total - shares)
+	end
+	cands[#cands + 1] = { on = "\\", desc = server_desc }
 	local i = choose_candidates(cands, "ドライブ")
 	if not i then
 		return

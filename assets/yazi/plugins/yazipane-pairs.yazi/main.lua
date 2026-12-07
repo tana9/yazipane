@@ -14,6 +14,8 @@ local function run(deps)
 	if not mode then return end
 	local code, out, err = run_exe({ "--pairs", mode == 5 and "list-recent" or "list" })
 	if code ~= 0 then return notify("保存した組を読めません: " .. failure(code, out, err), "error") end
+	-- 一覧は出せたが、読めずに除いた組のファイルがある（標準エラー出力にその説明が来る）
+	if err and err ~= "" then notify(err, "warn", 8) end
 	local pairs = {}
 	for line in out:gmatch("[^\r\n]+") do
 		local name, left, right = line:match("^([^\t]+)\t([^\t]+)\t([^\t]+)$")
@@ -28,9 +30,11 @@ local function run(deps)
 		if SIDE ~= "left" and SIDE ~= "right" then return notify("ペインの位置が分かりません", "error") end
 		local name, event = ya.input { title = "フォルダの組の名前", pos = { "center", w = 50 } }
 		if event ~= 1 or not name or name == "" then return end
-		for _, p in ipairs(pairs) do
-			if p.name == name and not ya.confirm { title = "上書き", body = "同じ名前の組を上書きしますか？", pos = { "center", w = 50, h = 6 } } then return end
-		end
+		-- yazipane.exe は名前の大文字・小文字を区別せずに保存する。Lua の lower() は ASCII しか小文字にしない
+		-- （全角英字などを取りこぼす）ので、同じ名前かどうかは yazipane.exe に判定させる
+		local checked, found, reason = run_exe({ "--pairs", "exists", name })
+		if checked ~= 0 then return notify("保存できません: " .. failure(checked, found, reason), "error") end
+		if found == "yes" and not ya.confirm { title = "上書き", body = "同じ名前の組を上書きしますか？", pos = { "center", w = 50, h = 6 } } then return end
 		local saved, output, problem = run_exe({ "--pairs", "save", name, left, right })
 		if saved ~= 0 then return notify("保存できません: " .. failure(saved, output, problem), "error") end
 		return notify("フォルダの組を保存しました: " .. name)

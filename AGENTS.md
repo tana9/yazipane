@@ -77,6 +77,7 @@ yazipane のコードを変更するエージェント向けの注意点。プ�
   標準出力（UTF-8）で結果を返す（`main.go` の `pluginCommands` に一覧があり、実装は `internal/commands/`）。
   新しいサブコマンドは `pluginCommands` に 1 行足す。出力の形式や終了コードを変えるときは `main.lua` 側も合わせる。
   エラーは stderr にメッセージだけを書き、終了コードで知らせる。
+  結果は出せたが知らせたいこと（`--pairs list` で読めない組を除いた件数など）は、終了コード 0 のまま stderr に書き、`main.lua` 側で警告として通知する。
 - ファイルのコピー / 移動（F5 / F6 / Ctrl+V）は yazi の yank / paste ではなく `internal/commands/fileops.go`（IFileOperation）で行う。
   ユーザーの yank の内容に触れないため。
   - 件数は進み具合の通知（`IFileOperationProgressSink`。`internal/commands/sink.go` で vtable を自前で組み立てている）で、
@@ -95,7 +96,7 @@ yazipane のコードを変更するエージェント向けの注意点。プ�
   - タブバーを隠しているので `update-status` は定期的には呼ばれない。`update-status` の中から `wezterm.time.call_after` のタイマーを始めて回している（`gui-startup` の中で始めたタイマーは動かなかった）。
   - 設定の Lua が作り直されるとタイマーも止まる。`automatically_reload_config = false` は、同じフォルダの `last-*.txt` などが cd のたびに書き換わって再読み込みが何度も起き、タイマーが止まるのを防ぐため。外さない。
   - 状態は `wezterm.GLOBAL` に置き、中身を書き換えずに毎回新しい表を入れ直す。
-  - Windows の WezTerm は終了したプロセスを前面として報告し続けることがあるので、`wezterm.procinfo.get_info_for_pid` で生きているかも確かめる。yazi が一瞬だけ起動するもの（`file.exe`、`git.exe` など）は `BACKGROUND` に入れて数えない。
+  - Windows の WezTerm は終了したプロセスを前面として報告し続けることがあるので、`wezterm.procinfo.get_info_for_pid` で生きているかも確かめる。yazi が裏で起動するもの（`file.exe`、`git.exe`、検索の `fd.exe` / `rg.exe`、プレビューの `7z.exe` / `ffmpeg.exe` など）は `BACKGROUND` に入れて数えない。
   - `--debug` のときは `wezterm.log`（`task log` で見られる）に前面のプロセスの変化を書く。
 - プラグインから反対ペインへの送信は `main.lua` の `pub()` を使う（相手が未接続・終了済みでもエラーにしない）。`ps.pub_to` を直接呼ばない。
 - `init.lua` は yazi の内部フィールド（`Current` の `_area` / `_folder.window`）に依存している。読めない場合は yazi の既定の動作に戻す作りを保つ。

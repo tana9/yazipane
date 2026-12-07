@@ -36,15 +36,30 @@ func FolderPairs(args []string) int {
 
 	switch {
 	case len(args) == 1 && (args[0] == "list" || args[0] == "list-recent"):
-		pairs, err := ListPairs(dir)
+		pairs, skipped, err := readPairs(dir)
 		if err != nil {
 			return writeCommandErr(err)
+		}
+		if skipped > 0 {
+			// 一覧は出せるので終了コードは 0 のまま、標準エラー出力で知らせる（yazi 側が警告として通知する）
+			fmt.Fprintf(errOut, "読めない組のファイルが %d 件あるため、一覧から除きました: %s", skipped, dir)
 		}
 		if args[0] == "list-recent" {
 			sortRecentPairs(dir, pairs)
 		}
 		for _, p := range pairs {
 			fmt.Fprintf(os.Stdout, "%s\t%s\t%s\n", p.Name, p.Left, p.Right)
+		}
+		return 0
+	case len(args) == 2 && args[0] == "exists":
+		found, err := PairExists(dir, args[1])
+		if err != nil {
+			return writeCommandErr(err)
+		}
+		if found {
+			fmt.Fprintln(os.Stdout, "yes")
+		} else {
+			fmt.Fprintln(os.Stdout, "no")
 		}
 		return 0
 	case len(args) == 4 && args[0] == "save":
@@ -63,7 +78,7 @@ func FolderPairs(args []string) int {
 		}
 		return 0
 	default:
-		return writeCommandErr(common.Errorf("使い方: --pairs list | list-recent | save <名前> <左> <右> | delete <名前> | used <名前>"))
+		return writeCommandErr(common.Errorf("使い方: --pairs list | list-recent | exists <名前> | save <名前> <左> <右> | delete <名前> | used <名前>"))
 	}
 }
 
@@ -176,16 +191,36 @@ func containsControl(s string) bool {
 	return false
 }
 
+// PairExists は name の組（名前の大文字・小文字は区別しない）が保存されているかを返す。
+// 上書きの確認に使う。yazi の Lua の lower() は ASCII しか小文字にしないので、判定はこちらで行う。
+func PairExists(dir, name string) (bool, error) {
+	key, err := pairKey(name)
+	if err != nil {
+		return false, err
+	}
+	// 旧版が名前をそのまま渡して保存したファイルも、保存すると上書きされる（pairFile）
+	return fileExists(filepath.Join(dir, key)) || fileExists(filepath.Join(dir, hashPairName(name))), nil
+}
+
 // ListPairs は dir に保存されたフォルダの組を名前の昇順で返す。
+// 読めない・形式の合わないファイルは飛ばす（1 つのために一覧・保存・Alt+D の候補がすべて使えなくならないよう）。
+// 同じ名前で保存し直せば、そのファイルは置き換わる。
 func ListPairs(dir string) ([]Pair, error) {
+	pairs, _, err := readPairs(dir)
+	return pairs, err
+}
+
+// readPairs は ListPairs と同じ一覧と、飛ばしたファイルの数を返す。
+func readPairs(dir string) ([]Pair, int, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
 			// 保存先のフォルダがまだ無い（一度も保存していない）のは正常
-			return nil, nil
+			return nil, 0, nil
 		}
-		return nil, err
+		return nil, 0, err
 	}
+	skipped := 0
 	var result []Pair
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".txt") {
@@ -194,21 +229,25 @@ func ListPairs(dir string) ([]Pair, error) {
 		path := filepath.Join(dir, e.Name())
 		data, err := os.ReadFile(path)
 		if err != nil {
-			return nil, err
+			common.Write(fmt.Sprintf("pairs: 読めないので飛ばす: %s: %v", path, err))
+			skipped++
+			continue
 		}
 		lines := strings.Split(strings.TrimRight(string(data), "\r\n"), "\n")
 		for i := range lines {
 			lines[i] = strings.TrimSuffix(lines[i], "\r")
 		}
 		if len(lines) != 3 || lines[0] == "" || lines[1] == "" || lines[2] == "" {
-			return nil, common.Errorf("フォルダの組を読み取れません: %s", path)
+			common.Write("pairs: 形式が合わないので飛ばす: " + path)
+			skipped++
+			continue
 		}
 		result = append(result, Pair{lines[0], lines[1], lines[2]})
 	}
 	slices.SortFunc(result, func(a, b Pair) int {
 		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
 	})
-	return result, nil
+	return result, skipped, nil
 }
 
 // SavePair は名前・左右フォルダを保存する（上限・排他制御付き）。
