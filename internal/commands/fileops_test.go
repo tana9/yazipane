@@ -143,6 +143,28 @@ func TestFileOps_同じフォルダへの移動は対象が無い扱い(t *testi
 	}
 }
 
+func TestFileOps_計画を同じフォルダへのコピーと通常の操作に分ける(t *testing.T) {
+	f := newFileOpsFixture(t)
+	same := f.file("src/same.txt", "same")
+	other := f.file("other/other.txt", "other")
+	states := map[string]string{same: "pending", other: "pending"}
+
+	plan, err := planFileOperation(false, f.src, []string{same, other}, states)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(plan.groups) != 2 {
+		t.Fatalf("len(plan.groups) = %d, want 2", len(plan.groups))
+	}
+	if len(plan.groups[0].sources) != 1 || plan.groups[0].sources[0] != other || plan.groups[0].renameOnCollision {
+		t.Errorf("通常の操作のグループ = %+v", plan.groups[0])
+	}
+	if len(plan.groups[1].sources) != 1 || plan.groups[1].sources[0] != same || !plan.groups[1].renameOnCollision {
+		t.Errorf("同じフォルダへのコピーのグループ = %+v", plan.groups[1])
+	}
+}
+
 func TestFileOps_存在しないパスだけなら対象が無い扱い(t *testing.T) {
 	f := newFileOpsFixture(t)
 

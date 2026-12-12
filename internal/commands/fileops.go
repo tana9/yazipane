@@ -153,10 +153,30 @@ func executeDetailed(move bool, dest string, paths []string, extraFlags uint32) 
 }
 
 func executeWithStates(move bool, dest string, paths []string, extraFlags uint32, states map[string]string) OpResult {
+	plan, err := planFileOperation(move, dest, paths, states)
+	if err != nil {
+		writeErr(err)
+		return plan.result
+	}
+	return executeFileOperation(plan, extraFlags, states)
+}
+
+type operationGroup struct {
+	sources           []string
+	renameOnCollision bool
+}
+
+type fileOperationPlan struct {
+	destination string
+	move        bool
+	groups      []operationGroup
+	result      OpResult
+}
+
+func planFileOperation(move bool, dest string, paths []string, states map[string]string) (fileOperationPlan, error) {
 	dst, err := filepath.Abs(dest)
 	if err != nil || !isDir(dst) {
-		writeErr(common.Errorf("コピー先のフォルダがありません: %s", dst))
-		return OpResult{Code: opFailed}
+		return fileOperationPlan{result: OpResult{Code: opFailed}}, common.Errorf("コピー先のフォルダがありません: %s", dst)
 	}
 
 	var fullPaths []string
@@ -198,40 +218,48 @@ func executeWithStates(move bool, dest string, paths []string, extraFlags uint32
 	if len(sources) == 0 {
 		if move && len(sameDir) > 0 {
 			// 全件が反対側のフォルダに既にある（移動は対象にしない）。件数が分かるよう別のメッセージにする
-			writeErr(common.Errorf("%d 件は反対側に既にあるため、移動しません", len(sameDir)))
-			return OpResult{Code: opNothing, Skipped: len(sameDir), Errors: missing}
+			return fileOperationPlan{result: OpResult{Code: opNothing, Skipped: len(sameDir), Errors: missing}},
+				common.Errorf("%d 件は反対側に既にあるため、移動しません", len(sameDir))
 		}
-		writeErr(common.Errorf("コピー / 移動できるファイルがありません"))
-		return OpResult{Code: opNothing, Errors: missing}
+		return fileOperationPlan{result: OpResult{Code: opNothing, Errors: missing}},
+			common.Errorf("コピー / 移動できるファイルがありません")
 	}
 
 	// 同じフォルダへのコピーだけを別の操作に分け、別名にする。
-	var groups [][]string
+	var groups []operationGroup
 	if !move && len(sameDir) > 0 {
-		groups = [][]string{rest, sameDir}
+		if len(rest) > 0 {
+			groups = append(groups, operationGroup{sources: rest})
+		}
+		groups = append(groups, operationGroup{sources: sameDir, renameOnCollision: true})
 	} else {
-		groups = [][]string{sources}
+		groups = []operationGroup{{sources: sources}}
 	}
 
 	total := OpResult{Code: opDone, Errors: missing}
 	if move {
 		total.Skipped = len(sameDir)
 	}
-	for i, group := range groups {
-		if len(group) == 0 {
+	return fileOperationPlan{destination: dst, move: move, groups: groups, result: total}, nil
+}
+
+func executeFileOperation(plan fileOperationPlan, extraFlags uint32, states map[string]string) OpResult {
+	total := plan.result
+	for i, group := range plan.groups {
+		if len(group.sources) == 0 {
 			continue
 		}
 		flags := fofAllowUndo | fofNoConfirmMkdir | fofxAddUndoRecord | extraFlags
-		if !move && isIn(group[0], dst) {
+		if group.renameOnCollision {
 			flags |= fofRenameOnCollision
 		}
-		batch := executeBatch(move, dst, group, flags, states)
-		next, stop := addResults(total, batch, len(group))
+		batch := executeBatch(plan.move, plan.destination, group.sources, flags, states)
+		next, stop := addResults(total, batch, len(group.sources))
 		total = next
 		if stop {
 			if total.Code == opPartial {
-				for _, remaining := range groups[i+1:] {
-					total.Errors += len(remaining)
+				for _, remaining := range plan.groups[i+1:] {
+					total.Errors += len(remaining.sources)
 				}
 			}
 			break

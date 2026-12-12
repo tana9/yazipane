@@ -701,20 +701,7 @@ end
 -- NTFS からコピーしたファイルでも完全には一致しない（robocopy の /FFT と同じ考え方）。
 local MTIME_TOLERANCE = 2
 
---- 反対ペインと比べて、こちらにしか無いもの・こちらの方が新しいファイルを選択する（Alt+C）。
---- そのまま F5 を押せば、反対ペインに足りないものをコピーできる。サブフォルダの中までは比べない。
-local function compare()
-	local dest = peer_dest(false)
-	if not dest then
-		return
-	end
-	-- resolve が false の既定値では日時・サイズが入らないため、比較前に取得する。
-	local ours, our_err = fs.read_dir(Url(get_cwd()), { resolve = true })
-	if not ours then return notify("こちらのフォルダを読めません: " .. tostring(our_err), "error") end
-	local theirs, err = fs.read_dir(Url(dest), { resolve = true })
-	if not theirs then
-		return notify("反対ペインのフォルダを読めません: " .. tostring(err), "error")
-	end
+local function collect_comparison(cwd, dest, ours, theirs, visible, current_label, peer_label)
 	-- Windows 側のファイルシステムに名前解決させ、大文字小文字や Unicode の違いを正しく扱う。
 	local function child_cha(dir, name)
 		local child = Url(dir):join(name)
@@ -728,10 +715,6 @@ local function compare()
 		end
 		return cha, err
 	end
-	local visible = {}
-	for _, f in ipairs(get_current_files()) do visible[f.url] = true end
-	local current_label = SIDE == "right" and "右" or "左"
-	local peer_label = SIDE == "right" and "左" or "右"
 	local lines, picks, pick_lines, destinations = {}, {}, {}, {}
 	for _, f in ipairs(ours) do
 		local previous = #lines
@@ -769,11 +752,11 @@ local function compare()
 				lines[#lines + 1] = "サイズが違う  " .. f.name
 			end
 		end
-		if #lines > previous then destinations[lines[#lines]] = { cwd = get_cwd(), path = tostring(f.url) } end
+		if #lines > previous then destinations[lines[#lines]] = { cwd = cwd, path = tostring(f.url) } end
 	end
 	for _, f in ipairs(theirs) do
 		local previous = #lines
-		local p, cha_err = child_cha(get_cwd(), f.name)
+		local p, cha_err = child_cha(cwd, f.name)
 		---@cast cha_err any
 		if not p then
 			if cha_err and cha_err.kind == "NotFound" then
@@ -786,6 +769,10 @@ local function compare()
 	end
 	table.sort(lines)
 	if #lines == 0 then lines[1] = "直下の名前・種類・更新日時・サイズに差はありません（内容は比較しません）" end
+	return lines, picks, pick_lines, destinations
+end
+
+local function comparison_groups(lines)
 	local groups = {
 		{ name = "すべて", lines = lines },
 		{ name = "左のみ", lines = {} }, { name = "右のみ", lines = {} },
@@ -803,7 +790,10 @@ local function compare()
 			groups[5].lines[#groups[5].lines + 1] = line
 		end
 	end
-	local selected, group, cursor = require("yazipane-report").view(lines, { groups = groups, navigation = true })
+	return groups
+end
+
+local function handle_comparison_result(selected, group, cursor, groups, picks, pick_lines, destinations)
 	if selected then
 		local selected_picks, allowed = {}, {}
 		for _, line in ipairs(groups[group or 1].lines) do
@@ -828,6 +818,31 @@ local function compare()
 		dbg("compare peer reveal " .. tostring(response))
 		notify(response and "反対ペインに項目を表示しました" or "反対ペインの項目が表示されていないか、フォルダが変わりました", response and "info" or "warn")
 	end
+end
+
+--- 反対ペインと比べて、こちらにしか無いもの・こちらの方が新しいファイルを選択する（Alt+C）。
+--- そのまま F5 を押せば、反対ペインに足りないものをコピーできる。サブフォルダの中までは比べない。
+local function compare()
+	local dest = peer_dest(false)
+	if not dest then
+		return
+	end
+	-- resolve が false の既定値では日時・サイズが入らないため、比較前に取得する。
+	local cwd = get_cwd()
+	local ours, our_err = fs.read_dir(Url(cwd), { resolve = true })
+	if not ours then return notify("こちらのフォルダを読めません: " .. tostring(our_err), "error") end
+	local theirs, err = fs.read_dir(Url(dest), { resolve = true })
+	if not theirs then
+		return notify("反対ペインのフォルダを読めません: " .. tostring(err), "error")
+	end
+	local visible = {}
+	for _, f in ipairs(get_current_files()) do visible[f.url] = true end
+	local current_label = SIDE == "right" and "右" or "左"
+	local peer_label = SIDE == "right" and "左" or "右"
+	local lines, picks, pick_lines, destinations = collect_comparison(cwd, dest, ours, theirs, visible, current_label, peer_label)
+	local groups = comparison_groups(lines)
+	local selected, group, cursor = require("yazipane-report").view(lines, { groups = groups, navigation = true })
+	handle_comparison_result(selected, group, cursor, groups, picks, pick_lines, destinations)
 end
 
 -- ==== 6. Windows との連携 ====

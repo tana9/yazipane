@@ -222,6 +222,16 @@ func buildPlugins(dst, user string, assets fs.FS) error {
 	}
 
 	userPlugins := filepath.Join(user, "plugins")
+	if err := copyUserPlugins(userPlugins, plugins, keep); err != nil {
+		return err
+	}
+	if err := common.Extract(assets, "assets/yazi/plugins", plugins); err != nil {
+		return err
+	}
+	return removeUnusedPlugins(plugins, keep)
+}
+
+func copyUserPlugins(userPlugins, plugins string, keep map[string]struct{}) error {
 	entries, err := os.ReadDir(userPlugins)
 	if err != nil {
 		if !os.IsNotExist(err) {
@@ -252,12 +262,12 @@ func buildPlugins(dst, user string, assets fs.FS) error {
 			}
 		}
 	}
-	if err := common.Extract(assets, "assets/yazi/plugins", plugins); err != nil {
-		return err
-	}
+	return nil
+}
 
-	// ユーザー側で削除されたプラグインを消す
-	entries, err = os.ReadDir(plugins)
+func removeUnusedPlugins(plugins string, keep map[string]struct{}) error {
+	// ユーザー側で削除されたプラグインを消す。
+	entries, err := os.ReadDir(plugins)
 	if err != nil {
 		return err
 	}
