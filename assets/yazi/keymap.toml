@@ -2,6 +2,7 @@
 [mgr]
 prepend_keymap = [
 	{ on = "q",     run = "plugin yazipane quit", desc = "両方のペインを終了" },
+	{ on = "<F3>",  run = "plugin yazipane preview-max", desc = "プレビューを最大化 / 元に戻す" },
 	{ on = "<F5>",  run = "plugin yazipane copy", desc = "選択ファイルを反対ペインへコピー" },
 	{ on = "<F6>",  run = "plugin yazipane move", desc = "選択ファイルを反対ペインへ移動" },
 	{ on = "=",     run = "plugin yazipane push", desc = "反対ペインをこちらと同じ場所へ" },

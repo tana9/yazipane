@@ -206,11 +206,50 @@ func mergeTomlFiles(dst, user string, assets fs.FS, warnings *[]string) error {
 		if reason != "" {
 			*warnings = append(*warnings, fmt.Sprintf("%s を読み込めないため、yazipane の設定だけを使います。内容を確認して再起動してください: %s", userFile, reason))
 		}
+		if name == "yazi.toml" {
+			merged, err = addPreviewDefaults(merged, filepath.Dir(dst))
+			if err != nil {
+				return err
+			}
+		}
 		if err := common.WriteIfChanged(filepath.Join(dst, name), []byte(merged)); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// yazi の画像キャッシュは解像度をキーに含まないため、上限ごとに保存先を分ける。
+func addPreviewDefaults(merged, baseDir string) (string, error) {
+	var config map[string]any
+	if err := toml.Unmarshal([]byte(merged), &config); err != nil {
+		return "", err
+	}
+	preview, ok := config["preview"].(map[string]any)
+	if !ok {
+		if _, exists := config["preview"]; exists {
+			return merged, nil
+		}
+		preview = map[string]any{}
+		config["preview"] = preview
+	}
+	if _, ok := preview["max_width"]; !ok {
+		preview["max_width"] = int64(3840)
+	}
+	if _, ok := preview["max_height"]; !ok {
+		preview["max_height"] = int64(2160)
+	}
+	width, widthOK := tomlToInt64(preview["max_width"])
+	height, heightOK := tomlToInt64(preview["max_height"])
+	if _, ok := preview["cache_dir"]; !ok && widthOK && heightOK && width > 0 && height > 0 {
+		preview["cache_dir"] = filepath.Join(baseDir, "preview-cache", fmt.Sprintf("%dx%d", width, height))
+	}
+	var buf strings.Builder
+	buf.WriteString(generatedHeader)
+	if err := toml.NewEncoder(&buf).Encode(config); err != nil {
+		return "", err
+	}
+	return buf.String(), nil
 }
 
 // buildPlugins はユーザーのプラグイン + yazipane.yazi を dst/plugins に揃える。

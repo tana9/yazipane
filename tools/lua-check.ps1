@@ -86,7 +86,7 @@ function Invoke-LuaCheck([string]$name, [string[]]$files, [string]$library, [str
 }
 
 # yazi の UI の部品（型定義に含まれていないもの）
-$yaziGlobals = @('Status', 'Current', 'Header', 'Tab', 'Linemode', 'Modal')
+$yaziGlobals = @('Status', 'Current', 'Header', 'Tab', 'Linemode', 'Modal', 'Root')
 $all = @()
 $all += Invoke-LuaCheck 'yazi' @(
     'assets/yazi/init.lua',

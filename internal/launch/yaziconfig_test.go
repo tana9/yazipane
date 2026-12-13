@@ -81,6 +81,41 @@ func tomlKeysOf(t *testing.T, m map[string]any, table, array string) []string {
 	return keys
 }
 
+func TestAddPreviewDefaults_未指定の画像上限と専用キャッシュを設定する(t *testing.T) {
+	dir := t.TempDir()
+	got, err := addPreviewDefaults("[mgr]\nratio = [0, 3, 2]\n", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview := parseTomlTable(t, got)["preview"].(map[string]any)
+	if preview["max_width"] != int64(3840) || preview["max_height"] != int64(2160) ||
+		preview["cache_dir"] != filepath.Join(dir, "preview-cache", "3840x2160") {
+		t.Fatalf("preview = %v", preview)
+	}
+}
+
+func TestAddPreviewDefaults_ユーザー設定を維持する(t *testing.T) {
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		name, input, cache string
+	}{
+		{"専用キャッシュ", "[preview]\nmax_width = 1000\n", filepath.Join(dir, "preview-cache", "1000x2160")},
+		{"指定キャッシュ", "[preview]\nmax_width = 1000\ncache_dir = 'C:\\my-cache'\n", `C:\my-cache`},
+		{"既定キャッシュを明示", "[preview]\nmax_width = 1000\ncache_dir = ''\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := addPreviewDefaults(tc.input, dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			preview := parseTomlTable(t, got)["preview"].(map[string]any)
+			if preview["max_width"] != int64(1000) || preview["max_height"] != int64(2160) || preview["cache_dir"] != tc.cache {
+				t.Fatalf("preview = %v", preview)
+			}
+		})
+	}
+}
+
 func TestMergeToml_prepend配列はoverlayが先頭に連結される(t *testing.T) {
 	user := `
 [mgr]

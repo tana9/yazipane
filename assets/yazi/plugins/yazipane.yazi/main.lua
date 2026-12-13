@@ -391,6 +391,43 @@ if #NATIVE ~= 3 then
 	NATIVE = { 1, 4, 3 }
 end
 
+local function suspend_max_preview(state)
+	if not state.full_preview then return end
+	rt.mgr.ratio = state.full_preview_ratio
+	ya.emit("app:resize", {})
+end
+
+local function resume_max_preview(state)
+	if not state.full_preview then return end
+	local r = rt.mgr.ratio
+	state.full_preview_ratio = { r[1], r[2], r[3] }
+	rt.mgr.ratio = { r[1], r[2], 9999 }
+	ya.emit("app:resize", {})
+end
+
+local function end_max_preview(state)
+	if not state.full_preview then return end
+	suspend_max_preview(state)
+	state.full_preview = false
+	state.full_preview_ratio = nil
+	state.zoomed = state.preview_was_zoomed
+	state.preview_was_zoomed = nil
+end
+
+local function apply_max_preview(state, enabled)
+	if enabled and not state.full_preview then
+		state.preview_was_zoomed = state.zoomed
+		state.zoomed = true
+		state.full_preview = true
+		resume_max_preview(state)
+	elseif not enabled then
+		end_max_preview(state)
+	end
+	local r = rt.mgr.ratio
+	dbg(string.format("preview-max %s -> ratio %s,%s,%s", enabled and "on" or "off", r[1], r[2], r[3]))
+end
+local set_max_preview = ya.sync(apply_max_preview)
+
 --- 今の表示のプレビュー列（右の列）を表示/非表示にする（sync context）。hide が nil なら反転する。
 local function apply_preview(state, hide)
 	local r = rt.mgr.ratio
@@ -414,21 +451,21 @@ end
 --- 反対ペインから届いた切り替え。
 --- 1 画面のときは今の表示を変えず、2 画面に戻ったときの比率だけを合わせる。
 local function apply_remote_preview(state, hide)
+	suspend_max_preview(state)
 	if state.layout ~= "single" then
-		return apply_preview(state, hide)
-	end
-	local d = state.dual_ratio
-	if not d then
-		return
-	end
-	if hide then
-		if d[3] ~= 0 then
-			state.preview_ratio = d[3]
-		end
-		d[3] = 0
+		apply_preview(state, hide)
 	else
-		d[3] = state.preview_ratio or 2
+		local d = state.dual_ratio
+		if d then
+			if hide then
+				if d[3] ~= 0 then state.preview_ratio = d[3] end
+				d[3] = 0
+			else
+				d[3] = state.preview_ratio or 2
+			end
+		end
 	end
+	resume_max_preview(state)
 end
 
 --- 普段の 3 列表示（"single"）か 2 画面用の表示（"dual"）にする（sync context）。
@@ -485,8 +522,13 @@ end
 
 --- layout-single / layout-dual: WezTerm でペインをズームした / 戻したときの通知
 --- layout-toggle: Alt+L
---- ズーム中の表示は次回起動時に引き継がない（起動時は 2 画面）ので、ズーム中の切り替えは保存しない。
+--- ズーム中の列の切り替えは 2 画面用の設定に保存しない。
 local set_layout = ya.sync(function(state, action)
+	if action == "single" or action == "dual" then
+		end_max_preview(state)
+	else
+		suspend_max_preview(state)
+	end
 	if action == "single" then
 		state.zoomed = true
 	elseif action == "dual" then
@@ -494,6 +536,7 @@ local set_layout = ya.sync(function(state, action)
 	end
 	local mode = apply_layout(state, action)
 	if not mode then
+		resume_max_preview(state)
 		return
 	end
 	if not state.zoomed then
@@ -501,6 +544,7 @@ local set_layout = ya.sync(function(state, action)
 	end
 	local a = rt.mgr.ratio
 	dbg(string.format("layout %s -> ratio %s,%s,%s", mode, a[1], a[2], a[3]))
+	resume_max_preview(state)
 	ya.emit("app:resize", {})
 end)
 
@@ -541,11 +585,13 @@ end
 -- 自分のペインを切り替え、2 画面のときは反対ペインも同じ状態にそろえる
 -- （1 画面のときは見えているペインだけの話なので、反対ペインには伝えず、保存もしない）
 local toggle_preview = ya.sync(function(state)
+	suspend_max_preview(state)
 	local hide = apply_preview(state, nil)
-	if state.layout ~= "single" then
+	if state.layout ~= "single" and not state.zoomed then
 		pub("yazipane-preview", hide)
 		pcall(save_preview, hide)
 	end
+	resume_max_preview(state)
 end)
 
 -- ==== 5. 反対ペインとの連携 ====
@@ -1175,6 +1221,7 @@ local HELP = {
 	"Ctrl+Shift+Z                1 画面 / 2 画面の切り替え",
 	"Ctrl+Shift+Alt+← / →        ペインの境目を動かす",
 	"Ctrl+Shift+E                左右を同じ幅に戻す",
+	"F3                          プレビューを全画面 / 元に戻す",
 	"",
 	"── 2 画面の連携 ──",
 	"F5 / F6           反対ペインへコピー / 移動",
@@ -1218,9 +1265,16 @@ function M:setup()
 	state.free = {}
 	state.free_requested = {}
 	local ya_path = os.getenv("YAZIPANE_YA")
+	local start_zoomed = os.getenv("YAZIPANE_START_ZOOMED") == "1"
 	state.focused = SIDE == "left" and ya_path ~= nil and ya_path ~= ""
 	pcall(restore_preview, state)
 	pcall(restore_layout, state)
+	if start_zoomed then
+		state.zoomed = true
+		apply_layout(state, "single")
+		local r = rt.mgr.ratio
+		dbg(string.format("startup single -> ratio %s,%s,%s", r[1], r[2], r[3]))
+	end
 
 	-- フォーカスの目印と空き容量は、それぞれ独立して登録する
 	pcall(function()
@@ -1294,6 +1348,9 @@ local ACTIONS = {
 	help = show_help,
 	quit = quit_both,
 	preview = toggle_preview,
+	["preview-max"] = ya.sync(function(state) apply_max_preview(state, not state.full_preview) end),
+	["preview-max-on"] = function() set_max_preview(true) end,
+	["preview-max-off"] = function() set_max_preview(false) end,
 	["focus-on"] = ya.sync(function(state) state.focused = true ui.render() end),
 	["focus-off"] = ya.sync(function(state) state.focused = false ui.render() end),
 }

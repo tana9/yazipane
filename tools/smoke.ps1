@@ -26,9 +26,8 @@ if (-not (Get-Command ya -ErrorAction SilentlyContinue)) { throw 'ya.exe が見�
 $results = [System.Collections.Generic.List[object]]::new()
 
 # 条件が満たされるまで最大 $timeout 秒待って判定する。満たされればすぐ次へ進むので、長くしても成功時は遅くならない。
-# マシンが重いときは、yazipane.exe を起動するコピー / 移動や画面の更新に 4〜5 秒かかることがあり、
-# 5 秒では実行ごとに違う項目がときどき失敗していた（2026-12-06）。所要時間は結果の Seconds 列で見られる。
-function Test-Step([string]$name, [scriptblock]$condition, [double]$timeout = 15) {
+# 混雑時はファイル操作や画面の更新に 15 秒以上かかることがある。
+function Test-Step([string]$name, [scriptblock]$condition, [double]$timeout = 30) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     do {
         if (& $condition) {
@@ -38,6 +37,9 @@ function Test-Step([string]$name, [scriptblock]$condition, [double]$timeout = 15
         Start-Sleep -Milliseconds 200
     } while ($sw.Elapsed.TotalSeconds -lt $timeout)
     $results.Add([pscustomobject]@{ Test = $name; Result = 'NG'; Seconds = [math]::Round($sw.Elapsed.TotalSeconds, 1) })
+    Write-Host "失敗時の状態: $name" -ForegroundColor Yellow
+    if ($leftPane -ne $null) { wezterm cli get-text --pane-id $leftPane }
+    if ($plog -and (Test-Path -LiteralPath $plog)) { Get-Content -LiteralPath $plog -Tail 30 }
 }
 
 function Send-Emit([uint64]$id, [string[]]$action) {
@@ -48,6 +50,8 @@ function Send-Emit([uint64]$id, [string[]]$action) {
 # ---- 準備 ----
 New-Item -ItemType Directory -Force $L, $R, (Join-Path $L 'sub') | Out-Null
 'a', 'b', 'c', 'd' | ForEach-Object { Set-Content (Join-Path $L "$_.txt") $_ }
+Set-Content -LiteralPath (Join-Path $L '長いファイル名のテスト.txt') 'title'
+Set-Content -LiteralPath (Join-Path $R 'right-title.txt') 'title'
 
 try {
     $env:YAZIPANE_TEST_SESSION = $testSession
@@ -68,10 +72,18 @@ try {
     $right = & $idOf $R
     $wez = ($yazis | Select-Object -First 1).ParentProcessId
     $title = { (Get-Process -Id $wez -ErrorAction SilentlyContinue).MainWindowTitle }
+    $dirsAre = {
+        param($expectedLeft, $expectedRight)
+        $leftPath = Join-Path $state 'last-left.txt'
+        $rightPath = Join-Path $state 'last-right.txt'
+        (Test-Path -LiteralPath $leftPath) -and (Test-Path -LiteralPath $rightPath) -and
+            (Get-Content -LiteralPath $leftPath -Raw).Trim() -eq $expectedLeft -and
+            (Get-Content -LiteralPath $rightPath -Raw).Trim() -eq $expectedRight
+    }
     Start-Sleep 2   # プラグインの初期化と、ペイン同士の接続を待つ
 
-    # 起動直後は yazi がタイトルを設定するまで時間がかかることがある（マシンが重いときや、カバレッジを測る Debug のビルド）
-    Test-Step 'ウィンドウタイトルに左右のフォルダ名' { (& $title) -match 'left\s+│\s+right' } 30
+    Send-Emit $left reveal, (Join-Path $L '長いファイル名のテスト.txt')
+    Test-Step 'ウィンドウタイトルにカーソル位置のファイル名' { (& $title) -eq '長いファイル名のテスト.txt — yazipane' } 30
     Test-Step '左右のペイン位置をクライアント ID ごとに記録する' {
         (Test-Path -LiteralPath (Join-Path $state "pane-$left.txt")) -and
         (Test-Path -LiteralPath (Join-Path $state "pane-$right.txt"))
@@ -92,23 +104,28 @@ try {
 
     # 入れ替え / 反対ペインで開く / 同じ場所へ
     Send-Emit $left plugin, yazipane, swap
-    Test-Step 'Alt+S: 左右の入れ替え' { (& $title) -match 'right\s+│\s+left' }
+    Test-Step 'Alt+S: 左右の入れ替え' { & $dirsAre $R $L }
     Send-Emit $left plugin, yazipane, swap
-    Test-Step 'Alt+S: もう一度で元に戻る' { (& $title) -match 'left\s+│\s+right' }
+    Test-Step 'Alt+S: もう一度で元に戻る' { & $dirsAre $L $R }
     Send-Emit $left reveal, (Join-Path $L 'sub'); Send-Emit $left plugin, yazipane, open-peer
-    Test-Step 'Alt+I: カーソル位置のフォルダを反対ペインで開く' { (& $title) -match 'left\s+│\s+sub' }
+    Test-Step 'Alt+I: カーソル位置のフォルダを反対ペインで開く' { & $dirsAre $L (Join-Path $L 'sub') }
     Send-Emit $left plugin, yazipane, push
-    Test-Step '=: 反対ペインをこちらと同じ場所へ' { (& $title) -match 'left\s+│\s+left' }
+    Test-Step '=: 反対ペインをこちらと同じ場所へ' { & $dirsAre $L $L }
     & ya pub-to $right yazipane-cd --str $R | Out-Null
-    Test-Step '反対ペインを元の場所へ戻す' { (& $title) -match 'left\s+│\s+right' }
+    Test-Step '反対ペインを元の場所へ戻す' { & $dirsAre $L $R }
     Send-Emit $right plugin, yazipane, pull
-    Test-Step 'Alt+O: こちらを反対ペインと同じ場所へ' { (& $title) -match 'left\s+│\s+left' }
+    Test-Step 'Alt+O: こちらを反対ペインと同じ場所へ' { & $dirsAre $L $L }
     & ya pub-to $right yazipane-cd --str $R | Out-Null
+    Test-Step '反対ペインを復元してから次の操作に進む' { & $dirsAre $L $R }
 
     # この起動の左ペインのログを使う（別の yazipane のログとは混ぜない）
     $logDir = Get-ChildItem (Join-Path $state 'logs') -Directory | Where-Object Name -Like "*-$($launcher.Id)-*" | Select-Object -First 1
     if (-not $logDir) { throw 'テストのログディレクトリが見つかりません' }
     $plog = Join-Path $logDir.FullName 'plugin-left.log'
+    Send-Emit $left plugin, yazipane, preview-max-on
+    Test-Step 'F3: プレビューの領域を最大化する' { (Test-Path $plog) -and (Select-String -Path $plog -Pattern 'preview-max on -> ratio .*9999' -Quiet) }
+    Send-Emit $left plugin, yazipane, preview-max-off
+    Test-Step 'F3: プレビューの領域を元に戻す' { Select-String -Path $plog -Pattern 'preview-max off -> ratio 0,3,2' -Quiet }
     Send-Emit $left plugin, yazipane, layout-single
     Test-Step '1 画面: yazi 本来の列の比率になる' { (Test-Path $plog) -and (Select-String -Path $plog -Pattern 'left layout single -> ratio' -Quiet) }
     Send-Emit $left plugin, yazipane, layout-dual
@@ -126,23 +143,31 @@ try {
     # 1 画面 / 2 画面の切り替え（Ctrl+Shift+Z）は WezTerm に任せている。WezTerm 側で切り替えても yazi の列が追従する
     $leftPane = (wezterm cli list --format json | ConvertFrom-Json | Where-Object { $_.cwd -like '*left*' } | Select-Object -First 1).pane_id
     $rightPane = (wezterm cli list --format json | ConvertFrom-Json | Where-Object { $_.cwd -like '*right*' } | Select-Object -First 1).pane_id
+    Send-Emit $left reveal, (Join-Path $L '長いファイル名のテスト.txt')
+    Test-Step '左ペインのファイル名を表示する' { (& $title) -eq '長いファイル名のテスト.txt — yazipane' }
+    Send-Emit $right reveal, (Join-Path $R 'right-title.txt')
+    Start-Sleep -Seconds 1
+    Test-Step '右ペインのカーソル移動ではタイトルを変えない' { (& $title) -eq '長いファイル名のテスト.txt — yazipane' }
     wezterm cli activate-pane --pane-id $rightPane
     Test-Step 'フォーカスした右ペインに目印を出す' { (wezterm cli get-text --pane-id $rightPane) -match '(?m)^ ▶ ' }
+    Test-Step 'ウィンドウタイトルが右ペインの名前に変わる' { (& $title) -eq 'right-title.txt — yazipane' }
     wezterm cli activate-pane --pane-id $leftPane
     Test-Step 'フォーカスを左へ戻すと目印も移る' {
         (wezterm cli get-text --pane-id $leftPane) -match '(?m)^ ▶ ' -and
         (wezterm cli get-text --pane-id $rightPane) -notmatch '(?m)^ ▶ '
     }
+    Test-Step 'ウィンドウタイトルが左ペインの名前に戻る' { (& $title) -eq '長いファイル名のテスト.txt — yazipane' }
 
     # yazi の既定の履歴移動は対象ペインだけに作用する。
     Send-Emit $left cd, (Join-Path $L 'sub')
-    Test-Step '履歴: 左ペインの子フォルダを開く' { (& $title) -match 'sub\s+│\s+right' }
+    Test-Step '履歴: 左ペインの子フォルダを開く' { & $dirsAre (Join-Path $L 'sub') $R }
+    Test-Step '空のフォルダではウィンドウタイトルを消す' { (& $title) -eq 'yazipane' }
     wezterm cli send-text --pane-id $leftPane --no-paste 'H'
-    Test-Step '履歴: H で左だけ前のフォルダに戻る' { (& $title) -match 'left\s+│\s+right' }
+    Test-Step '履歴: H で左だけ前のフォルダに戻る' { & $dirsAre $L $R }
     wezterm cli send-text --pane-id $leftPane --no-paste 'L'
-    Test-Step '履歴: L で左だけ次のフォルダに進む' { (& $title) -match 'sub\s+│\s+right' }
+    Test-Step '履歴: L で左だけ次のフォルダに進む' { & $dirsAre (Join-Path $L 'sub') $R }
     Send-Emit $left cd, $L
-    Test-Step '履歴: 左ペインを元の場所に戻す' { (& $title) -match 'left\s+│\s+right' }
+    Test-Step '履歴: 左ペインを元の場所に戻す' { & $dirsAre $L $R }
 
     # 確認画面を開いている間に対象を消し、処理時に見つからない場合の一覧を実画面で確かめる。
     $vanished = Join-Path $L 'vanished.txt'
@@ -221,22 +246,31 @@ try {
     }
     Send-Emit $left plugin, yazipane, folder-pairs
     Test-Step 'Alt+B: 保存 / 復元メニューを表示する' { (wezterm cli get-text --pane-id $leftPane) -match '(?m)^│> s\s+' }
+    $wezLog = Join-Path $logDir.FullName 'wezterm.log'
+    $otherPattern = "ime: layer pane $leftPane other"
+    $mgrPattern = "ime: layer pane $leftPane mgr"
+    $otherCount = if (Test-Path -LiteralPath $wezLog) { @(Select-String -LiteralPath $wezLog -SimpleMatch $otherPattern).Count } else { 0 }
     wezterm cli send-text --pane-id $leftPane --no-paste 's'
     Test-Step 'Alt+B: 名前の入力欄を表示する' { (wezterm cli get-text --pane-id $leftPane) -match 'フォルダの組の名前' }
+    Test-Step 'IME: 入力画面への遷移を WezTerm が受け取る' { @(Select-String -LiteralPath $wezLog -SimpleMatch $otherPattern).Count -gt $otherCount }
+    $mgrCount = @(Select-String -LiteralPath $wezLog -SimpleMatch $mgrPattern).Count
     wezterm cli send-text --pane-id $leftPane --no-paste $pairName
     wezterm cli send-text --pane-id $leftPane --no-paste "`r"
     Test-Step 'Alt+B: フォルダの組を保存する' { Test-Path -LiteralPath $pairFile }
+    Test-Step 'IME: 一覧への復帰を WezTerm が受け取る' { @(Select-String -LiteralPath $wezLog -SimpleMatch $mgrPattern).Count -gt $mgrCount }
     Send-Emit $left cd, $R
     Send-Emit $right cd, $L
-    Test-Step 'Alt+B: 復元前に左右を入れ替える' { (& $title) -match 'right\s+│\s+left' }
+    Test-Step 'Alt+B: 復元前に左右を入れ替える' { & $dirsAre $R $L }
     Send-Emit $left plugin, yazipane, folder-pairs
     Test-Step 'Alt+B: メニューを再表示する' { (wezterm cli get-text --pane-id $leftPane) -match '(?m)^│> s\s+' }
     wezterm cli send-text --pane-id $leftPane --no-paste 'o'
-    Test-Step 'Alt+B: 保存した組を一覧に出す' { (wezterm cli get-text --pane-id $leftPane) -match ('(?m)^│(?:> |  )[a-z0-9].*?' + [regex]::Escape($pairName)) }
-    $pairText = (wezterm cli get-text --pane-id $leftPane | Out-String)
-    $pairMatch = [regex]::Match($pairText, '(?m)^│(?:> |  )([a-z0-9])[^\r\n]*?' + [regex]::Escape($pairName))
+    Test-Step 'Alt+B: 保存した組を一覧に出す' {
+        $pairText = wezterm cli get-text --pane-id $leftPane | Out-String
+        $script:pairMatch = [regex]::Match($pairText, '(?m)^│(?:> |  )([a-z0-9])[^\r\n]*?' + [regex]::Escape($pairName))
+        $script:pairMatch.Success
+    }
     if ($pairMatch.Success) { wezterm cli send-text --pane-id $leftPane --no-paste $pairMatch.Groups[1].Value }
-    Test-Step 'Alt+B: 保存した左右のフォルダを復元する' { (& $title) -match 'left\s+│\s+right' }
+    Test-Step 'Alt+B: 保存した左右のフォルダを復元する' { & $dirsAre $L $R }
     Send-Emit $left plugin, yazipane, folder-pairs
     Test-Step 'Alt+B: 最近使った順の確認前にメニューを表示する' { (wezterm cli get-text --pane-id $leftPane) -match '(?m)^│> s\s+' }
     wezterm cli send-text --pane-id $leftPane --no-paste 'r'
@@ -300,6 +334,8 @@ try {
     $singles = @(Select-String -Path $plog -Pattern 'left layout single').Count
     wezterm cli zoom-pane --pane-id $leftPane --zoom
     Test-Step 'WezTerm で 1 画面にすると yazi が本来の 3 列になる' { @(Select-String -Path $plog -Pattern 'left layout single').Count -gt $singles }
+    Send-Emit $left reveal, (Join-Path $L '長いファイル名のテスト.txt')
+    Test-Step '1 画面でもファイル名をタイトルに表示する' { (& $title) -eq '長いファイル名のテスト.txt — yazipane' }
     $duals = @(Select-String -Path $plog -Pattern 'left layout dual').Count
     wezterm cli zoom-pane --pane-id $leftPane --unzoom
     Test-Step 'WezTerm で 2 画面に戻すと yazi も 2 画面用の列に戻る' { @(Select-String -Path $plog -Pattern 'left layout dual').Count -gt $duals }
@@ -319,7 +355,12 @@ try {
     Test-Step '--reuse: 新しいウィンドウは開かない' {
         @(Get-CimInstance Win32_Process -Filter "Name='yazi.exe'" | Where-Object { $_.CommandLine -like "*$work*" }).Count -eq 2
     } 0
-    Test-Step '--reuse: 起動中のペインが指定のフォルダに移る' { (& $title) -match 'right\s+│\s+sub' }
+    Test-Step '--reuse: 起動中のペインが指定のフォルダに移る' { & $dirsAre $R (Join-Path $L 'sub') }
+
+    wezterm cli activate-pane --pane-id $rightPane
+    wezterm cli zoom-pane --pane-id $rightPane --zoom
+    $paneMode = Join-Path $state 'pane-mode.txt'
+    Test-Step '右の 1 画面を保存する' { (Test-Path -LiteralPath $paneMode) -and (Get-Content -LiteralPath $paneMode -Raw).Trim() -eq 'right' }
 
     # q で両方のペインを終了する
     Send-Emit $left plugin, yazipane, quit
@@ -327,6 +368,54 @@ try {
         -not (Get-Process -Id $wez -ErrorAction SilentlyContinue) -and
         -not (Get-CimInstance Win32_Process -Filter "Name='yazi.exe'" | Where-Object { $_.CommandLine -like "*$work*" })
     } 20
+    Test-Step '終了時に右の 1 画面の記録を維持する' { (Get-Content -LiteralPath $paneMode -Raw).Trim() -eq 'right' }
+
+    $env:WEZTERM_UNIX_SOCKET = $null
+    $launcher = Start-Process -FilePath $exe -ArgumentList '--debug', "`"$L`"", "`"$R`"" -PassThru
+    Test-Step '再起動後に 2 つの yazi が起動する' {
+        $script:restarted = @(Get-CimInstance Win32_Process -Filter "Name='yazi.exe'" |
+            Where-Object { $_.CommandLine -like "*$work*" -and $_.CommandLine -match '--client-id (\d+)' })
+        $script:restarted.Count -eq 2
+    } 60
+    if ($restarted.Count -ne 2) { throw '再起動した yazi の識別に失敗しました' }
+    $leftYazi = $restarted | Where-Object { $_.CommandLine -like "*$L*" } | Select-Object -First 1
+    $left = [uint64]($leftYazi.CommandLine -replace '.*--client-id (\d+).*', '$1')
+    $wez = $leftYazi.ParentProcessId
+    $env:WEZTERM_UNIX_SOCKET = Join-Path $env:USERPROFILE ".local\share\wezterm\gui-sock-$wez"
+    Test-Step '右の 1 画面を復元する' {
+        @(& wezterm cli list --format json | ConvertFrom-Json | Where-Object {
+            $_.is_zoomed -and ([string]$_.cwd).Replace('\', '/').Contains($R.Replace('\', '/'))
+        }).Count -eq 1
+    }
+    $newLog = Join-Path $state "logs"
+    Test-Step '復元したペインを yazi の 3 列表示にする' {
+        $dir = Get-ChildItem -LiteralPath $newLog -Directory | Where-Object Name -Like "*-$($launcher.Id)-*" | Select-Object -First 1
+        $rightLog = if ($dir) { Join-Path $dir.FullName 'plugin-right.log' } else { $null }
+        $rightLog -and (Test-Path -LiteralPath $rightLog) -and (Select-String -LiteralPath $rightLog -SimpleMatch 'startup single -> ratio' -Quiet)
+    }
+    $restoredPane = (& wezterm cli list --format json | ConvertFrom-Json | Where-Object is_zoomed | Select-Object -First 1).pane_id
+    & wezterm cli zoom-pane --pane-id $restoredPane --unzoom
+    Test-Step '2 画面への変更を保存する' { (Get-Content -LiteralPath $paneMode -Raw).Trim() -eq 'dual' }
+    Send-Emit $left plugin, yazipane, quit
+    Test-Step '復元を確認したウィンドウを終了する' { -not (Get-Process -Id $wez -ErrorAction SilentlyContinue) } 30
+    $env:WEZTERM_UNIX_SOCKET = $null
+    $launcher = Start-Process -FilePath $exe -ArgumentList '--debug', "`"$L`"", "`"$R`"" -PassThru
+    Test-Step '2 画面で再起動するため yazi が起動する' {
+        $script:restarted = @(Get-CimInstance Win32_Process -Filter "Name='yazi.exe'" |
+            Where-Object { $_.CommandLine -like "*$work*" -and $_.CommandLine -match '--client-id (\d+)' })
+        $script:restarted.Count -eq 2
+    } 60
+    if ($restarted.Count -ne 2) { throw '再起動した yazi の識別に失敗しました' }
+    $leftYazi = $restarted | Where-Object { $_.CommandLine -like "*$L*" } | Select-Object -First 1
+    $left = [uint64]($leftYazi.CommandLine -replace '.*--client-id (\d+).*', '$1')
+    $wez = $leftYazi.ParentProcessId
+    $env:WEZTERM_UNIX_SOCKET = Join-Path $env:USERPROFILE ".local\share\wezterm\gui-sock-$wez"
+    Test-Step '2 画面を復元する' {
+        $panes = @(& wezterm cli list --format json | ConvertFrom-Json)
+        $panes.Count -eq 2 -and @($panes | Where-Object is_zoomed).Count -eq 0
+    }
+    Send-Emit $left plugin, yazipane, quit
+    Test-Step '2 画面を確認したウィンドウを終了する' { -not (Get-Process -Id $wez -ErrorAction SilentlyContinue) } 30
 }
 finally {
     if (Test-Path -LiteralPath $pairFile) { Remove-Item -LiteralPath $pairFile -Force }

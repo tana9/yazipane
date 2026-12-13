@@ -13,8 +13,10 @@ finally {
 # yazi / WezTerm の API を偽物に差し替えて操作ごとの動きを確かめる。
 $lua = 0
 if (Get-Command lua -ErrorAction SilentlyContinue) {
+    lua (Join-Path $root 'lua/init_test.lua') (Join-Path $root 'assets/yazi/init.lua')
+    if ($LASTEXITCODE -ne 0) { $lua = $LASTEXITCODE }
     lua (Join-Path $root 'lua/plugin_test.lua') (Join-Path $root 'assets/yazi/plugins/yazipane.yazi/main.lua')
-    $lua = $LASTEXITCODE
+    if ($LASTEXITCODE -ne 0) { $lua = $LASTEXITCODE }
     lua (Join-Path $root 'lua/wezterm_test.lua') (Join-Path $root 'assets/wezterm.lua')
     if ($LASTEXITCODE -ne 0) { $lua = $LASTEXITCODE }
 } else {

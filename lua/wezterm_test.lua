@@ -23,6 +23,7 @@ local function new_pane(id, opts)
 		pixel_width = opts.pixel_width or ((opts.width or 40) * 10), pixel_height = opts.pixel_height or ((opts.height or 30) * 20),
 	}
 	function p:pane_id() return self.id end
+	function p:get_user_vars() return { yazipane_layer = self.layer or "mgr" } end
 	function p:get_foreground_process_info()
 		if not self.fg then
 			return nil
@@ -60,7 +61,7 @@ end
 local function load(opts)
 	opts = opts or {}
 	local env = opts.env or { YAZIPANE_YA = "ya.exe", YAZIPANE_LEFT_ID = "11", YAZIPANE_RIGHT_ID = "12" }
-	local ctx = { handlers = {}, background = {}, focus_background = {}, timers = {}, toasts = {}, errors = {}, actions = {}, spawned = {} }
+	local ctx = { handlers = {}, background = {}, focus_background = {}, timers = {}, toasts = {}, errors = {}, actions = {}, spawned = {}, commands = {} }
 	local wezterm = {
 		GLOBAL = {},
 		home_dir = "C:\\home",
@@ -70,6 +71,11 @@ local function load(opts)
 		background_child_process = function(args)
 			local target = args[6] and args[6]:match("^focus%-") and ctx.focus_background or ctx.background
 			target[#target + 1] = table.concat(args, " ")
+		end,
+		run_child_process = function(args)
+			ctx.commands[#ctx.commands + 1] = table.concat(args, " ")
+			local err = args[1] == "zenhan.exe" and opts.zenhan_error or opts.command_error
+			return not err, "", err or ""
 		end,
 		log_error = function(msg) ctx.errors[#ctx.errors + 1] = msg end,
 		procinfo = {
@@ -93,7 +99,10 @@ local function load(opts)
 					ctx.tab = new_tab({ left, right })
 					return right
 				end
-				local window = { gui_window = function() return { maximize = function() ctx.maximized = true end } end }
+				local window = { gui_window = function() return {
+					maximize = function() ctx.maximized = true end,
+					toast_notification = function(_, _, msg) ctx.toasts[#ctx.toasts + 1] = msg end,
+				} end }
 				return nil, left, window
 			end,
 		},
@@ -120,6 +129,7 @@ local function load(opts)
 		perform_action = function(_, action, pane) ctx.actions[#ctx.actions + 1] = { action = action, pane = pane } end,
 		get_dimensions = function() return opts.dimensions or { pixel_width = 1000, pixel_height = 700 } end,
 		effective_config = function() return opts.effective_config or {} end,
+		is_focused = function() return ctx.window_focused ~= false end,
 	}
 	--- update-status（定期的な確認の 1 回分）
 	function ctx.update()
@@ -135,6 +145,104 @@ local function load(opts)
 	end
 	return ctx
 end
+
+test("IME: アクティブな一覧に戻ったときだけ zenhan でオフにする", function()
+	local ctx = load()
+	local l, r = ctx.panes()
+	local changed = ctx.handlers["user-var-changed"]
+	changed(ctx.window, l, "yazipane_layer", "other")
+	changed(ctx.window, r, "yazipane_layer", "mgr")
+	ctx.window_focused = false
+	changed(ctx.window, l, "yazipane_layer", "mgr")
+	ctx.window_focused = true
+	l.fg = "nvim.exe"
+	changed(ctx.window, l, "yazipane_layer", "mgr")
+	eq(#ctx.commands, 0)
+	l.fg = "yazi.exe"
+	changed(ctx.window, l, "unrelated", "mgr")
+	l.layer = "other"
+	changed(ctx.window, l, "yazipane_layer", "mgr")
+	l.layer = "mgr"
+	changed(ctx.window, l, "yazipane_layer", "mgr")
+	eq(table.concat(ctx.commands, ";"), "zenhan.exe 0")
+end)
+
+test("IME: エディタから一覧に戻ったときだけ zenhan でオフにする", function()
+	local ctx = load()
+	local l = ctx.panes()
+	l.fg = "nvim.exe"
+	ctx.update()
+	l.fg = "file.exe"
+	ctx.update()
+	eq(#ctx.commands, 0)
+	l.fg = "yazi.exe"
+	ctx.update()
+	ctx.update()
+	eq(table.concat(ctx.commands, ";"), "zenhan.exe 0")
+end)
+
+test("IME: 前面プロセスの確認中に別アプリへ移動したら切り替えない", function()
+	local ctx = load()
+	local l = ctx.panes()
+	local get_info = l.get_foreground_process_info
+	function l:get_foreground_process_info()
+		ctx.window_focused = false
+		return get_info(self)
+	end
+	ctx.handlers["user-var-changed"](ctx.window, l, "yazipane_layer", "mgr")
+	eq(#ctx.commands, 0)
+end)
+
+test("IME: 前面プロセスの確認中にペインを移動したら切り替えない", function()
+	local ctx = load()
+	local l, r = ctx.panes()
+	local get_info = l.get_foreground_process_info
+	function l:get_foreground_process_info()
+		r:activate()
+		return get_info(self)
+	end
+	ctx.handlers["user-var-changed"](ctx.window, l, "yazipane_layer", "mgr")
+	eq(#ctx.commands, 0)
+end)
+
+test("IME: 自動 1 画面が無効でもエディタからの復帰を検知する", function()
+	local ctx = load()
+	local l = ctx.panes()
+	ctx.wezterm.GLOBAL.yazipane_auto_zoom = false
+	l.fg = "nvim.exe"
+	ctx.update()
+	l.fg = "yazi.exe"
+	ctx.update()
+	eq(table.concat(ctx.commands, ";"), "zenhan.exe 0")
+	eq(ctx.tab.zoomed, nil)
+end)
+
+test("IME: zenhan が実行できない場合は一度だけ通知する", function()
+	local ctx = load { zenhan_error = "not found" }
+	local l = ctx.panes()
+	local changed = ctx.handlers["user-var-changed"]
+	changed(ctx.window, l, "yazipane_layer", "mgr")
+	changed(ctx.window, l, "yazipane_layer", "mgr")
+	eq(#ctx.toasts, 1)
+end)
+
+test("IME: プレビューの終了を待ち、一覧でなくなったら切り替えない", function()
+	local ctx = load()
+	local l = ctx.panes()
+	l.fg = "file.exe"
+	ctx.handlers["user-var-changed"](ctx.window, l, "yazipane_layer", "mgr")
+	eq(#ctx.commands, 0)
+	l.layer = "other"
+	l.fg = "yazi.exe"
+	ctx.timers[1]()
+	eq(#ctx.commands, 0)
+	l.layer = "mgr"
+	l.fg = "file.exe"
+	ctx.handlers["user-var-changed"](ctx.window, l, "yazipane_layer", "mgr")
+	l.fg = "yazi.exe"
+	ctx.timers[2]()
+	eq(table.concat(ctx.commands, ";"), "zenhan.exe 0")
+end)
 
 -- ---- 起動時 ----
 
@@ -165,6 +273,97 @@ test("起動時: 前回のウィンドウの位置を復元するときは最大
 	local ctx = load { env = { YAZIPANE_RESTORE_WINDOW = "1" } }
 	ctx.handlers["gui-startup"]()
 	eq(ctx.maximized, nil, "最大化しない")
+end)
+
+test("画面数: 起動時に左右の 1 画面を復元し、両ペインへ状態を渡す", function()
+	for _, side in ipairs({ "left", "right" }) do
+		local ctx = load { env = { YAZIPANE_STATE_DIR = "C:\\state" } }
+		local open = io.open
+		io.open = function(path, mode)
+			if path == "C:\\state\\pane-mode.txt" and mode == "r" then
+				return { read = function() return side end, close = function() return true end }
+			end
+			return open(path, mode)
+		end
+		local ok, err = pcall(ctx.handlers["gui-startup"])
+		io.open = open
+		assert(ok, err)
+		eq(ctx.tab.zoomed, ctx.tab.panes[side == "left" and 1 or 2])
+		eq(ctx.spawned.left.set_environment_variables.YAZIPANE_START_ZOOMED, side == "left" and "1" or "")
+		eq(ctx.spawned.right.set_environment_variables.YAZIPANE_START_ZOOMED, side == "right" and "1" or "")
+	end
+end)
+
+test("画面数: 手動変更だけを保存し、一時的なプレビューとエディタでは変更しない", function()
+	local ctx = load { env = { YAZIPANE_STATE_DIR = "C:\\state", YAZIPANE_YA = "ya.exe" } }
+	local l, r = ctx.panes()
+	local writes, open = {}, io.open
+	io.open = function(path, mode)
+		if path == "C:\\state\\pane-mode.txt" and mode == "w" then
+			return { write = function(_, value) writes[#writes + 1] = value return true end, close = function() return true end }
+		end
+		return open(path, mode)
+	end
+	local ok, err = pcall(function()
+		ctx.update()
+		ctx.key("F3", nil).callback(ctx.window, l)
+		ctx.update()
+		ctx.key("F3", nil).callback(ctx.window, l)
+		ctx.update()
+		l.fg = "nvim.exe"
+		ctx.update()
+		ctx.update()
+		l.fg = "yazi.exe"
+		ctx.update()
+		eq(#writes, 0)
+		r:activate()
+		ctx.tab:set_zoomed(true)
+		ctx.update()
+		ctx.tab:set_zoomed(false)
+		ctx.update()
+	end)
+	io.open = open
+	assert(ok, err)
+	eq(table.concat(writes, ","), "right,dual")
+end)
+
+test("画面数: ペイン終了に伴うズーム解除では記録を上書きしない", function()
+	local ctx = load { env = { YAZIPANE_STATE_DIR = "C:\\state" } }
+	ctx.panes()
+	local writes, open = {}, io.open
+	io.open = function(path, mode)
+		if path == "C:\\state\\pane-mode.txt" and mode == "w" then
+			return { write = function(_, value) writes[#writes + 1] = value return true end, close = function() return true end }
+		end
+		return open(path, mode)
+	end
+	local ok, err = pcall(function()
+		ctx.update()
+		ctx.tab:set_zoomed(true)
+		ctx.update()
+		table.remove(ctx.tab.panes, 2)
+		ctx.tab:set_zoomed(false)
+		ctx.update()
+	end)
+	io.open = open
+	assert(ok, err)
+	eq(table.concat(writes, ","), "left")
+end)
+
+test("画面数: 壊れた記録は通知して 2 画面で起動する", function()
+	local ctx = load { env = { YAZIPANE_STATE_DIR = "C:\\state" } }
+	local open = io.open
+	io.open = function(path, mode)
+		if path == "C:\\state\\pane-mode.txt" and mode == "r" then
+			return { read = function() return "invalid" end, close = function() return true end }
+		end
+		return open(path, mode)
+	end
+	local ok, err = pcall(ctx.handlers["gui-startup"])
+	io.open = open
+	assert(ok, err)
+	eq(ctx.tab.zoomed, nil)
+	eq(#ctx.toasts, 1)
 end)
 
 -- ---- エディタなどを開いている間だけ 1 画面にする ----
@@ -416,15 +615,55 @@ test("Ctrl+Shift+E: 1 画面のとき・同じ幅のときは何もしない", f
 	eq(#ctx.actions, 0, "何もしない")
 end)
 
+test("F3: プレビューを全画面にして元の 2 画面に戻す", function()
+	local ctx = load()
+	local l = ctx.panes()
+	ctx.update()
+	ctx.key("F3", nil).callback(ctx.window, l)
+	eq(ctx.tab.zoomed, l)
+	eq(ctx.commands[1], "ya.exe emit-to 11 plugin yazipane preview-max-on")
+	ctx.update()
+	eq(#ctx.background, 0)
+	ctx.key("F3", nil).callback(ctx.window, l)
+	eq(ctx.tab.zoomed, nil)
+	eq(ctx.commands[2], "ya.exe emit-to 11 plugin yazipane preview-max-off")
+	ctx.update()
+	eq(#ctx.background, 0)
+end)
+
+test("F3: 既に 1 画面なら終了後も 1 画面のまま", function()
+	local ctx = load()
+	local l = ctx.panes()
+	ctx.tab:set_zoomed(true)
+	ctx.update()
+	ctx.key("F3", nil).callback(ctx.window, l)
+	ctx.key("F3", nil).callback(ctx.window, l)
+	eq(ctx.tab.zoomed, l)
+	eq(table.concat(ctx.commands, ";"), "ya.exe emit-to 11 plugin yazipane preview-max-on;ya.exe emit-to 11 plugin yazipane preview-max-off")
+end)
+
+test("F3: エディタにはキーをそのまま渡し、通知失敗時は画面を変えない", function()
+	local ctx = load { command_error = "error" }
+	local l = ctx.panes()
+	l.fg = "nvim.exe"
+	ctx.key("F3", nil).callback(ctx.window, l)
+	eq(ctx.actions[1].action.action, "SendKey")
+	eq(#ctx.commands, 0)
+	l.fg = "yazi.exe"
+	ctx.key("F3", nil).callback(ctx.window, l)
+	eq(ctx.tab.zoomed, nil)
+	eq(#ctx.toasts, 1)
+end)
+
 -- ---- ウィンドウタイトル ----
 
-test("ウィンドウタイトル: 左右のフォルダ名。1 画面のときは表示中のフォルダ名", function()
+test("ウィンドウタイトル: アクティブなペインのファイル名", function()
 	local ctx = load()
 	local title = ctx.handlers["format-window-title"]
-	local panes = { { left = 41, title = "Yazi: right", is_zoomed = false }, { left = 0, title = "Yazi: left", is_zoomed = false } }
-	eq(title({ active_pane = panes[2] }, nil, nil, panes, nil), "yazipane — left  │  right", "2 画面")
-	panes[1].is_zoomed = true
-	eq(title({ active_pane = panes[1] }, nil, nil, panes, nil), "yazipane [1画面] — right", "1 画面")
+	eq(title({ active_pane = { user_vars = { yazipane_filename = "日本語.txt" } } }), "日本語.txt — yazipane")
+	eq(title({ active_pane = { user_vars = { yazipane_filename = "folder" }, is_zoomed = true } }), "folder — yazipane")
+	eq(title({ active_pane = { user_vars = { yazipane_filename = "" } } }), "yazipane")
+	eq(title({ active_pane = {} }), "yazipane")
 end)
 
 -- ---- 普段の設定との合成 ----
@@ -459,7 +698,7 @@ test("普段のキー割り当て: 残すが、yazipane のキーと重なるも
 	for _, k in ipairs(ctx.config.keys) do
 		actions[#actions + 1] = type(k.action) == "string" and k.action or (k.action.action or "callback")
 	end
-	eq(table.concat(actions, ","), "user-a,ActivatePaneDirection,ActivatePaneDirection,callback", "キー割り当て")
+	eq(table.concat(actions, ","), "user-a,callback,ActivatePaneDirection,ActivatePaneDirection,callback", "キー割り当て")
 end)
 
 test("普段の設定: 読めなければ記録して、yazipane の設定だけで動く", function()
@@ -470,7 +709,7 @@ end)
 
 test("普段の設定が無くても、yazipane のキーだけで動く", function()
 	local ctx = load()
-	eq(#ctx.config.keys, 3, "Ctrl+Tab / Ctrl+Shift+Tab / Ctrl+Shift+E")
+	eq(#ctx.config.keys, 4, "F3 / Ctrl+Tab / Ctrl+Shift+Tab / Ctrl+Shift+E")
 	eq(ctx.config.inactive_pane_hsb.brightness, 0.5, "非アクティブなペインを暗くする")
 end)
 

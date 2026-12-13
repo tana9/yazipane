@@ -857,12 +857,66 @@ test("Alt+C: Unicode の大文字小文字違いを同じ名前として照合�
 	assert(table.concat(ctx.report, "\\n"):find("差はありません", 1, true), table.concat(ctx.report, "\\n"))
 end)
 
+test("F3: プレビューを最大化し、隠れていた状態も含めて元の比率に戻す", function()
+	local ctx = load()
+	rt.mgr.ratio = { 0, 3, 0 }
+	ctx.run("preview-max-on")
+	eq(table.concat(rt.mgr.ratio, ","), "0,3,9999")
+	ctx.run("preview-max-on")
+	eq(table.concat(rt.mgr.ratio, ","), "0,3,9999")
+	ctx.run("preview-max-off")
+	eq(table.concat(rt.mgr.ratio, ","), "0,3,0")
+end)
+
+test("F3: 表示中のレイアウト変更後も最大化し、終了時に変更後の比率に戻す", function()
+	local ctx = load { env = { YAZIPANE_NATIVE_RATIO = "1,3,4" } }
+	ctx.run("preview-max-on")
+	ctx.run("layout-toggle")
+	eq(table.concat(rt.mgr.ratio, ","), "1,3,9999")
+	ctx.run("preview-max-off")
+	eq(table.concat(rt.mgr.ratio, ","), "1,3,4")
+end)
+
+test("F3: 手動で 2 画面に戻したときに最大化を解除する", function()
+	local ctx = load()
+	ctx.run("preview-max-on")
+	ctx.run("layout-dual")
+	eq(table.concat(rt.mgr.ratio, ","), "0,3,2")
+	eq(ctx.state.full_preview, false)
+end)
+
+test("F3: 最大化中のプレビュー表示切り替えは解除後に反映する", function()
+	local ctx = yazipane()
+	ctx.run("preview-max-on")
+	ctx.run("preview")
+	eq(table.concat(rt.mgr.ratio, ","), "0,3,9999")
+	ctx.run("preview-max-off")
+	eq(table.concat(rt.mgr.ratio, ","), "0,3,0")
+end)
+
+test("F3: 反対ペインの表示切り替えは最大化解除後に反映する", function()
+	local ctx = yazipane()
+	ctx.run("preview-max-on")
+	ctx.remote["yazipane-preview"](true)
+	eq(table.concat(rt.mgr.ratio, ","), "0,3,9999")
+	ctx.run("preview-max-off")
+	eq(table.concat(rt.mgr.ratio, ","), "0,3,0")
+end)
+
 test("1 画面: 普段の列の比率にし、2 画面に戻すと元の比率に戻す", function()
 	local ctx = load { env = { YAZIPANE_NATIVE_RATIO = "1,3,4", YAZIPANE_PEER = "2" } }
 	ctx.run("layout-single")
 	eq(table.concat(rt.mgr.ratio, ","), "1,3,4", "1 画面の比率")
 	ctx.run("layout-dual")
 	eq(table.concat(rt.mgr.ratio, ","), "0,3,2", "2 画面の比率")
+end)
+
+test("起動時: 復元する 1 画面は通常の列比率で表示し、2 画面に戻せる", function()
+	local ctx = load { env = { YAZIPANE_NATIVE_RATIO = "1,3,4", YAZIPANE_START_ZOOMED = "1" } }
+	eq(ctx.state.zoomed, true)
+	eq(table.concat(rt.mgr.ratio, ","), "1,3,4")
+	ctx.run("layout-dual")
+	eq(table.concat(rt.mgr.ratio, ","), "0,3,2")
 end)
 
 test("q: 自分も終了する", function()
@@ -895,7 +949,7 @@ test("Alt+H: キー一覧に keymap.toml の yazipane のキーがすべて載�
 	local help = src:read("a"):match("local HELP = (%b{})")
 	src:close()
 	local names = {
-		["<F5>"] = "F5", ["<F6>"] = "F6", ["<A-o>"] = "Alt+O", ["<A-s>"] = "Alt+S", ["<A-i>"] = "Alt+I", ["<A-x>"] = "Alt+X", ["<A-n>"] = "Alt+N",
+		["<F3>"] = "F3", ["<F5>"] = "F5", ["<F6>"] = "F6", ["<A-o>"] = "Alt+O", ["<A-s>"] = "Alt+S", ["<A-i>"] = "Alt+I", ["<A-x>"] = "Alt+X", ["<A-n>"] = "Alt+N",
 		["<A-b>"] = "Alt+B", ["<A-d>"] = "Alt+D", ["<A-e>"] = "Alt+E", ["<S-F10>"] = "Shift+F10", ["<C-c>"] = "Ctrl+C", ["<C-v>"] = "Ctrl+V",
 		["<A-p>"] = "Alt+P", ["<A-l>"] = "Alt+L", ["<A-c>"] = "Alt+C", ["<A-h>"] = "Alt+H", ["q"] = "q", ["="] = "=", ["!"] = "!",
 	}

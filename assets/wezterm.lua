@@ -13,7 +13,7 @@ local right_id = os.getenv 'YAZIPANE_RIGHT_ID' or '2'
 
 -- Windows の WezTerm は起動時にレジストリのユーザー環境変数で自身の環境を上書きするため、
 -- yazipane.exe からは YAZIPANE_CONFIG_HOME という別名で受け取り、ここで YAZI_CONFIG_HOME に詰め替える
-local function pane_env(peer, side, id)
+local function pane_env(peer, side, id, zoomed)
   return {
     YAZI_CONFIG_HOME = os.getenv 'YAZIPANE_CONFIG_HOME',
     YAZIPANE_USER_CONFIG_HOME = os.getenv 'YAZIPANE_USER_CONFIG_HOME',
@@ -29,21 +29,40 @@ local function pane_env(peer, side, id)
     YAZIPANE_PEER = peer,
     YAZIPANE_SIDE = side,
     YAZIPANE_PANE_ID = id,
+    YAZIPANE_START_ZOOMED = zoomed and '1' or '',
   }
 end
 
 wezterm.on('gui-startup', function()
+  local saved, state_error
+  local state_dir = os.getenv 'YAZIPANE_STATE_DIR'
+  if state_dir and state_dir ~= '' then
+    local f, err, code = io.open(state_dir .. '\\pane-mode.txt', 'r')
+    if f then
+      saved = f:read '*l'
+      f:close()
+      if saved ~= 'left' and saved ~= 'right' and saved ~= 'dual' then
+        state_error = '保存された画面数が不正です'
+      end
+    elseif code and code ~= 2 then
+      state_error = tostring(err)
+    end
+  end
+  if saved ~= 'left' and saved ~= 'right' then saved = nil end
   local _, left, window = mux.spawn_window {
     args = { yazi, '--client-id', left_id, left_dir },
     cwd = left_dir,
-    set_environment_variables = pane_env(right_id, 'left', left_id),
+    set_environment_variables = pane_env(right_id, 'left', left_id, saved == 'left'),
   }
+  if state_error then
+    window:gui_window():toast_notification('yazipane', '画面数を復元できません: ' .. state_error, nil, 8000)
+  end
   local right = left:split {
     direction = 'Right',
     size = 0.5,
     args = { yazi, '--client-id', right_id, right_dir },
     cwd = right_dir,
-    set_environment_variables = pane_env(left_id, 'right', right_id),
+    set_environment_variables = pane_env(left_id, 'right', right_id, saved == 'right'),
   }
   -- WezTerm のペイン ID → yazi のクライアント ID（設定の再読み込みでも消えないよう GLOBAL に置く）
   wezterm.GLOBAL.yazipane_ids = {
@@ -55,7 +74,9 @@ wezterm.on('gui-startup', function()
     [tostring(left:pane_id())] = 'left',
     [tostring(right:pane_id())] = 'right',
   }
-  left:activate()
+  local active = saved == 'right' and right or left
+  active:activate()
+  if saved then active:tab():set_zoomed(true) end
   -- 前回のウィンドウの位置があれば yazipane.exe が復元するので、最大化しない
   if os.getenv 'YAZIPANE_RESTORE_WINDOW' ~= '1' then
     window:gui_window():maximize()
@@ -95,14 +116,41 @@ end
 
 --- ズーム状態が前回から変わっていれば yazi に伝える。
 --- キー操作だけでなく、どんな方法でズームしても追従できるよう定期的な確認（poll）からも呼ぶ。
-local function sync_layout(window, tab)
+local function sync_layout(window, tab, automatic)
   local key = 'yazipane_zoom_' .. tostring(tab:tab_id())
   local zoomed = is_zoomed(tab)
+  local preview_key = 'yazipane_full_preview_' .. tostring(tab:tab_id())
+  if not zoomed and wezterm.GLOBAL[preview_key] then
+    wezterm.GLOBAL[preview_key] = nil
+  end
   local previous = wezterm.GLOBAL[key]
   if previous == zoomed then
     return
   end
   wezterm.GLOBAL[key] = zoomed
+  local panes = tab:panes_with_info()
+  if previous ~= nil and not automatic and #panes == 2 then
+    local mode = 'dual'
+    if zoomed then
+      local sides = wezterm.GLOBAL.yazipane_sides or {}
+      for _, p in ipairs(panes) do
+        if p.is_zoomed then mode = sides[tostring(p.pane:pane_id())] end
+      end
+    end
+    local dir = os.getenv 'YAZIPANE_STATE_DIR'
+    if mode and dir and dir ~= '' then
+      local f, err = io.open(dir .. '\\pane-mode.txt', 'w')
+      local ok
+      if f then
+        ok, err = f:write(mode, '\n')
+        local closed, close_err = f:close()
+        if not closed then ok, err = nil, close_err end
+      end
+      if not ok then
+        window:toast_notification('yazipane', '画面数を保存できません: ' .. tostring(err), nil, 8000)
+      end
+    end
+  end
   -- 最初の確認では今の状態を覚えるだけ（起動直後の yazi は 2 画面用の表示なので、伝えることはない）
   if previous == nil and not zoomed then
     return
@@ -189,42 +237,135 @@ local function foreground(pane)
   return name, table.concat(info.argv or {}, ' ')
 end
 
+local full_preview = wezterm.action_callback(function(window, pane)
+  local tab = pane:tab()
+  if not tab then return end
+  local name = foreground(pane)
+  if not name or not BACKGROUND[name] then
+    window:perform_action(act.SendKey { key = 'F3' }, pane)
+    return
+  end
+  sync_layout(window, tab)
+  local key = 'yazipane_full_preview_' .. tostring(tab:tab_id())
+  local busy_key = key .. '_busy'
+  if wezterm.GLOBAL[busy_key] then return end
+  local ids = wezterm.GLOBAL.yazipane_ids or {}
+  local id = ids[tostring(pane:pane_id())]
+  if not ya or ya == '' or not id then
+    window:toast_notification('yazipane', 'プレビューを切り替えるには ya.exe が必要です。', nil, 8000)
+    return
+  end
+  local previous = wezterm.GLOBAL[key]
+  local command = previous and 'preview-max-off' or 'preview-max-on'
+  wezterm.GLOBAL[busy_key] = true
+  local ok, success, _, err = pcall(wezterm.run_child_process, { ya, 'emit-to', id, 'plugin', 'yazipane', command })
+  wezterm.GLOBAL[busy_key] = nil
+  if not ok or not success then
+    window:toast_notification('yazipane', 'プレビューを切り替えられません: ' .. tostring(ok and err or success), nil, 8000)
+    return
+  end
+  local zoom_key = 'yazipane_zoom_' .. tostring(tab:tab_id())
+  if previous then
+    wezterm.GLOBAL[key] = nil
+    if not previous.was_zoomed then
+      wezterm.GLOBAL[zoom_key] = false
+      tab:set_zoomed(false)
+    end
+  else
+    local was_zoomed = is_zoomed(tab)
+    wezterm.GLOBAL[key] = { was_zoomed = was_zoomed, pane_id = pane:pane_id() }
+    if not was_zoomed then
+      wezterm.GLOBAL[zoom_key] = true
+      tab:set_zoomed(true)
+    end
+  end
+end)
+
+local function active_manager(window, pane)
+  local tab = window:active_tab()
+  if not tab or not window:is_focused() then return false end
+  for _, p in ipairs(tab:panes_with_info()) do
+    if p.is_active and p.pane:pane_id() == pane:pane_id() then
+      return pane:get_user_vars().yazipane_layer == 'mgr'
+    end
+  end
+  return false
+end
+
+local function ime_off(window, pane, retries)
+  if not active_manager(window, pane) then return end
+  local name = foreground(pane)
+  if name ~= 'yazi.exe' then
+    if (not name or BACKGROUND[name]) and (retries or 0) < 5 then
+      wezterm.time.call_after(0.3, function() ime_off(window, pane, (retries or 0) + 1) end)
+    end
+    return
+  end
+  if not active_manager(window, pane) then return end
+  local ok, success, _, err = pcall(wezterm.run_child_process, { 'zenhan.exe', '0' })
+  if not ok or not success then
+    dbg('ime: zenhan failed: ' .. tostring(ok and err or success))
+    if not wezterm.GLOBAL.yazipane_no_zenhan_notified then
+      wezterm.GLOBAL.yazipane_no_zenhan_notified = true
+      window:toast_notification('yazipane', 'zenhan を実行できないため、IME を自動でオフにできません。scoop install zenhan でインストールし、PATH を確認してください。', nil, 8000)
+    end
+  else
+    dbg('ime: off')
+  end
+end
+
+wezterm.on('user-var-changed', function(window, pane, name, value)
+  if name == 'yazipane_layer' then
+    dbg(string.format('ime: layer pane %s %s', pane:pane_id(), value))
+    if value == 'mgr' then ime_off(window, pane) end
+  end
+end)
+
 -- ペインごとの状態は wezterm.GLOBAL.yazipane_busy に置く。
 -- WezTerm は途中で設定の Lua を作り直すことがあるので、ローカル変数では状態が消えたり二重になったりする。
 -- GLOBAL の中身は書き換えずに、毎回新しい表を作って入れ直す。
-local function auto_zoom(tab)
+local function auto_zoom(window, tab, enabled)
   local ids = wezterm.GLOBAL.yazipane_ids or {}
   local old = wezterm.GLOBAL.yazipane_busy or {}
   local state = {}
+  local changed = false
   for _, p in ipairs(tab:panes_with_info()) do
     local key = tostring(p.pane:pane_id())
     if ids[key] then
       local name, cmdline = foreground(p.pane)
       local busy = name ~= nil and not BACKGROUND[name]
       local prev = old[key] or {}
+      local tracked_name = prev.name
+      if enabled then tracked_name = name end
       local s = {
-        name = name,
-        count = busy and (prev.count or 0) + 1 or 0,
+        name = tracked_name,
+        count = enabled and (busy and (prev.count or 0) + 1 or 0) or prev.count,
         handled = prev.handled,
         zoomed_by_us = prev.zoomed_by_us,
+        ime_busy = busy or (prev.ime_busy and name ~= 'yazi.exe'),
       }
-      if name ~= prev.name then
+      if name == 'yazi.exe' and prev.ime_busy then
+        ime_off(window, p.pane)
+      end
+      if enabled and name ~= prev.name then
         dbg(string.format('pane %s foreground: %s (%s)', key, tostring(name), tostring(cmdline)))
       end
 
-      if s.count >= BUSY_CHECKS and not s.handled then
+      if enabled and s.count >= BUSY_CHECKS and not s.handled then
         -- 1 回だけ処理する（途中で自分で 2 画面に戻したら、閉じるまでそのまま）
         s.handled = true
         if not is_zoomed(tab) then
           p.pane:activate()
           tab:set_zoomed(true)
+          changed = true
           s.zoomed_by_us = true
           dbg(string.format('pane %s: %s を開いている間は 1 画面にする', key, name))
         end
-      elseif s.count == 0 and s.handled then
+      elseif enabled and s.count == 0 and s.handled then
         s.handled = false
         if s.zoomed_by_us and is_zoomed(tab) then
           tab:set_zoomed(false)
+          changed = true
           dbg(string.format('pane %s: yazi に戻ったので 2 画面に戻す', key))
         end
         s.zoomed_by_us = false
@@ -233,6 +374,7 @@ local function auto_zoom(tab)
     end
   end
   wezterm.GLOBAL.yazipane_busy = state
+  return changed
 end
 
 -- ---- 定期的な確認 ----
@@ -332,10 +474,8 @@ local function check(window)
   local tab = window:active_tab()
   if tab then
     local ok, err = pcall(function()
-      if wezterm.GLOBAL.yazipane_auto_zoom ~= false then
-        auto_zoom(tab)
-      end
-      sync_layout(window, tab)
+      local automatic = auto_zoom(window, tab, wezterm.GLOBAL.yazipane_auto_zoom ~= false)
+      sync_layout(window, tab, automatic)
       sync_focus(tab)
       write_pane_geometry(window, tab)
     end)
@@ -371,24 +511,11 @@ wezterm.on('update-status', function(window, _)
   check(window)
 end)
 
--- ウィンドウタイトル: 左右のフォルダ名（yazi のタイトル "Yazi: <名前>" から取る）と 1 画面かどうか
-wezterm.on('format-window-title', function(tab, _, _, panes, _)
-  local list = {}
-  for _, p in ipairs(panes or {}) do
-    list[#list + 1] = p
-  end
-  table.sort(list, function(a, b) return a.left < b.left end)
-
-  local names, zoomed = {}, false
-  for _, p in ipairs(list) do
-    names[#names + 1] = (p.title:gsub('^Yazi: ', ''))
-    zoomed = zoomed or p.is_zoomed
-  end
-  if zoomed then
-    local name = (tab.active_pane.title:gsub('^Yazi: ', ''))
-    return 'yazipane [1画面] — ' .. name
-  end
-  return 'yazipane — ' .. table.concat(names, '  │  ')
+-- ウィンドウタイトル: アクティブなペインのカーソル位置の名前
+wezterm.on('format-window-title', function(tab)
+  local name = (tab.active_pane.user_vars or {}).yazipane_filename
+  if not name or name == '' then return 'yazipane' end
+  return name .. ' — yazipane'
 end)
 
 -- ---- 設定 ----
@@ -439,6 +566,7 @@ end
 
 -- WezTerm の既定のキーで足りるものは割り当てない（Ctrl+Shift+Z の 1 画面 / 2 画面、Ctrl+Shift+Alt+矢印の幅の調整など）。
 local our_keys = {
+  { key = 'F3', action = full_preview },
   -- yazi の Tab と衝突しないよう Ctrl+Tab でペインを切り替える（WezTerm の既定ではタブの切り替え）
   { key = 'Tab', mods = 'CTRL', action = act.ActivatePaneDirection 'Next' },
   { key = 'Tab', mods = 'CTRL|SHIFT', action = act.ActivatePaneDirection 'Prev' },
