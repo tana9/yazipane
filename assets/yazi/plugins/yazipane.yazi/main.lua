@@ -694,8 +694,8 @@ local function open_in_peer()
 	send_cd(dir)
 end
 
--- 左右の順序を保ち、同じフォルダで別のウィンドウを開く。
-local function new_window()
+--- 今の左右のフォルダ。分からなければ通知して nil。
+local function side_dirs()
 	if not require_exe() then
 		return
 	end
@@ -711,10 +711,40 @@ local function new_window()
 	if SIDE == "right" then
 		left, right = peer, current
 	end
+	return left, right
+end
+
+-- 左右の順序を保ち、同じフォルダで別のウィンドウを開く。
+local function new_window()
+	local left, right = side_dirs()
+	if not left then
+		return
+	end
 	local code, out, err = run_exe({ "--new-window", left, right })
 	if code ~= 0 then
 		notify("新しいウィンドウを起動できません: " .. failure(code, out, err), "error")
 	end
+end
+
+-- 設定の変更を反映する（Alt+R）。yazi は設定を読み直せないので、同じフォルダで開き直す（起動時に設定を組み立て直す）。
+-- 新しいウィンドウが出たことを確かめてから古いほうを閉じる。待っている間にもう一度押されても、2 つ目は開かない。
+local is_restarting = ya.sync(function(state) return state.restarting end)
+local set_restarting = ya.sync(function(state, value) state.restarting = value end)
+local function restart()
+	if is_restarting() then
+		return
+	end
+	local left, right = side_dirs()
+	if not left then
+		return
+	end
+	set_restarting(true)	notify("設定を読み直すため、開き直しています…")
+	local code, out, err = run_exe({ "--restart", left, right })
+	set_restarting(false)
+	if code ~= 0 then
+		return notify("開き直せません: " .. failure(code, out, err), "error")
+	end
+	quit_both()
 end
 
 --- 反対ペインへコピー / 移動する（F5 / F6）。
@@ -1252,6 +1282,7 @@ local HELP = {
 	"Alt+S             左右のフォルダを入れ替え",
 	"Alt+I             カーソル位置のフォルダを反対ペインで開く",
 	"Alt+N             同じ左右のフォルダで新しいウィンドウを開く",
+	"Alt+R             設定の変更を反映する（同じフォルダで開き直す）",
 	"Alt+B             左右のフォルダの組を保存 / 復元 / 削除",
 	"q                 両方のペインを終了",
 	"",
@@ -1391,6 +1422,7 @@ local PEER_ACTIONS = {
 	swap = swap,
 	["open-peer"] = open_in_peer,
 	["new-window"] = new_window,
+	restart = restart,
 	compare = compare,
 	["folder-pairs"] = folder_pairs,
 	copy = function() transfer("copy", true) end,

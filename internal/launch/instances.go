@@ -140,6 +140,12 @@ func ParseInstance(file string) (InstanceEntry, bool) {
 	return InstanceEntry{file, l, r, pid}, true
 }
 
+// WindowReady は、PID が launcherPID の yazipane が WezTerm のウィンドウを出しているか。
+func WindowReady(stateDir string, launcherPID int) bool {
+	entry, ok := ParseInstance(filepath.Join(NewInstances(stateDir).dir, fmt.Sprintf("%d.txt", launcherPID)))
+	return ok && isWezterm(entry.WeztermPID) && mainWindowHandle(entry.WeztermPID) != 0
+}
+
 func isWezterm(pid int) bool {
 	if pid <= 0 {
 		return false

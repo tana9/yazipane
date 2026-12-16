@@ -36,6 +36,7 @@ var pluginCommands = map[string]func([]string) int{
 	"--shares":        commands.Shares,
 	"--network":       commands.Network,
 	"--new-window":    commands.NewWindow,
+	"--restart":       commands.Restart,
 	"--pairs":         commands.FolderPairs,
 	"--same-dir":      commands.SameDir,
 }

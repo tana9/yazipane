@@ -232,6 +232,33 @@ test("Alt+N: 起動に失敗したら通知する", function()
 	eq(ctx.notes[1], "error:新しいウィンドウを起動できません: 起動失敗")
 end)
 
+test("Alt+R: 同じ左右のフォルダで開き直し、新しいウィンドウが出たら両方のペインを閉じる", function()
+	local ctx = yazipane { cwd = "D:\\right", peer_cwd = "C:\\left",
+		env = { YAZIPANE_EXE = "yazipane.exe", YAZIPANE_PEER = "2", YAZIPANE_SIDE = "right" } }
+	ctx.run("restart")
+	eq(ctx.commands[1], "--restart C:\\left D:\\right")
+	eq(#ctx.emitted("quit"), 1, "こちらを閉じる")
+	local quits = 0
+	for _, p in ipairs(ctx.pubs) do if p.kind == "yazipane-quit" then quits = quits + 1 end end
+	eq(quits, 1, "反対ペインも閉じる")
+end)
+
+test("Alt+R: 開き直せなければ閉じずに通知し、もう一度試せる", function()
+	local ctx = yazipane { output = { code = 1, stderr = "開かなかった" } }
+	ctx.run("restart")
+	eq(#ctx.emitted("quit"), 0, "閉じない")
+	eq(ctx.notes[#ctx.notes], "error:開き直せません: 開かなかった")
+	ctx.run("restart")
+	eq(#ctx.commands, 2, "もう一度試せる")
+end)
+
+test("Alt+R: 開き直している間にもう一度押しても 2 つ目は開かない", function()
+	local ctx = yazipane()
+	ctx.state.restarting = true
+	ctx.run("restart")
+	eq(#ctx.commands, 0)
+end)
+
 test("反対ペインが無いと連携の操作は警告だけ", function()
 	local ctx = load { env = { YAZIPANE_EXE = "yazipane.exe" } }
 	ctx.run("swap")
@@ -951,7 +978,7 @@ test("Alt+H: キー一覧に keymap.toml の yazipane のキーがすべて載�
 	src:close()
 	local names = {
 		["<Tab>"] = "Tab", ["i"] = "i", ["<Enter>"] = "Enter", ["<F3>"] = "F3", ["<F5>"] = "F5", ["<F6>"] = "F6", ["<F7>"] = "F7", ["<F8>"] = "F8", ["<A-o>"] = "Alt+O", ["<A-s>"] = "Alt+S", ["<A-i>"] = "Alt+I", ["<A-x>"] = "Alt+X", ["<A-n>"] = "Alt+N",
-		["<A-b>"] = "Alt+B", ["<A-d>"] = "Alt+D", ["<A-e>"] = "Alt+E", ["<S-F10>"] = "Shift+F10", ["<C-c>"] = "Ctrl+C", ["<C-v>"] = "Ctrl+V",
+		["<A-r>"] = "Alt+R", ["<A-b>"] = "Alt+B", ["<A-d>"] = "Alt+D", ["<A-e>"] = "Alt+E", ["<S-F10>"] = "Shift+F10", ["<C-c>"] = "Ctrl+C", ["<C-v>"] = "Ctrl+V",
 		["<A-p>"] = "Alt+P", ["<A-l>"] = "Alt+L", ["<A-c>"] = "Alt+C", ["<A-h>"] = "Alt+H", ["q"] = "q", ["="] = "=", ["!"] = "!",
 	}
 	for on in keymap:gmatch('on%s*=%s*"([^"]+)"') do

@@ -73,7 +73,7 @@ yazipane のコードを変更するエージェント向けの注意点。プ�
 
 - ユーザーの普段の yazi / WezTerm 設定には書き込まない。生成先は `%LOCALAPPDATA%\yazipane` 以下だけ。
 - `assets/` は exe にそのまま埋め込まれる（`//go:embed`）。改行は LF（`.gitattributes`）。
-- `--context-menu` / `--clipboard` / `--drag` / `--transfer` / `--paste` / `--drives` / `--shares` / `--network` / `--free` は yazi のプラグインから呼ばれ、
+- `--context-menu` / `--clipboard` / `--drag` / `--transfer` / `--paste` / `--drives` / `--shares` / `--network` / `--free` / `--restart` は yazi のプラグインから呼ばれ、
   標準出力（UTF-8）で結果を返す（`main.go` の `pluginCommands` に一覧があり、実装は `internal/commands/`）。
   新しいサブコマンドは `pluginCommands` に 1 行足す。出力の形式や終了コードを変えるときは `main.lua` 側も合わせる。
   エラーは stderr にメッセージだけを書き、終了コードで知らせる。
@@ -106,6 +106,8 @@ yazipane のコードを変更するエージェント向けの注意点。プ�
   - `--debug` のときは `wezterm.log`（`task log` で見られる）に前面のプロセスの変化を書く。
 - `Tab` のペイン移動は WezTerm のキーにしない（エディタや入力欄の Tab を奪うため）。yazi の一覧のキーで受け、
   `main.lua` の `switch_pane` が `yazipane_switch` で知らせ、`wezterm.lua` の `user-var-changed` が移動する。
+- yazi（Windows）はプラグインの `Command` で起動したものをジョブに入れ、終わると子孫もすべて終了させる。起動したまま残したいもの
+  （`Alt+N` / `Alt+R` の新しいウィンドウ）は、`internal/commands/newwindow.go` のように yazi を親にして起動する。
 - プラグインから反対ペインへの送信は `main.lua` の `pub()` を使う（相手が未接続・終了済みでもエラーにしない）。`ps.pub_to` を直接呼ばない。
 - `init.lua` は yazi の内部フィールド（`Current` の `_area` / `_folder.window`）に依存している。読めない場合は yazi の既定の動作に戻す作りを保つ。
 - Shell の UI オブジェクト（右クリックメニュー / IDataObject）は 1 つのフォルダの中身にしか作れない（`interop.ParseShellItems`）。
