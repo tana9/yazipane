@@ -428,6 +428,9 @@ wezterm.on('user-var-changed', function(window, pane, name, value)
   elseif name == 'yazipane_width' then
     -- yazi は画面を譲っている間は描画しないので、1 画面にした後に幅の変化が届いたら、yazi に戻ったということ
     on_return(window, pane)
+  elseif name == 'yazipane_switch' then
+    -- yazi の一覧で Tab が押された。1 画面のときの動きも含めて Ctrl+Tab と同じにする
+    window:perform_action(act.ActivatePaneDirection 'Next', pane)
   end
 end)
 
@@ -679,7 +682,8 @@ end
 -- WezTerm の既定のキーで足りるものは割り当てない（Ctrl+Shift+Z の 1 画面 / 2 画面、Ctrl+Shift+Alt+矢印の幅の調整など）。
 local our_keys = {
   { key = 'F3', action = full_preview },
-  -- yazi の Tab と衝突しないよう Ctrl+Tab でペインを切り替える（WezTerm の既定ではタブの切り替え）
+  -- エディタの中でも使えるペインの切り替え（WezTerm の既定ではタブの切り替え）。
+  -- 修飾なしの Tab は奪わず、yazi の一覧で押されたときだけ yazipane_switch で受け取る
   { key = 'Tab', mods = 'CTRL', action = act.ActivatePaneDirection 'Next' },
   { key = 'Tab', mods = 'CTRL|SHIFT', action = act.ActivatePaneDirection 'Prev' },
   -- 左右のペインを同じ幅に戻す（WezTerm には無い）

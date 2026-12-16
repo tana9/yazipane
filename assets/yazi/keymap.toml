@@ -2,9 +2,14 @@
 [mgr]
 prepend_keymap = [
 	{ on = "q",     run = "plugin yazipane quit", desc = "両方のペインを終了" },
+	{ on = "<Tab>", run = "plugin yazipane switch-pane", desc = "反対のペインへ移動" },
+	{ on = "i",     run = "spot", desc = "ファイルの詳細を表示（yazi の既定では Tab）" },
+	{ on = "<Enter>", run = "plugin yazipane enter", desc = "フォルダに入る / ファイルを開く" },
 	{ on = "<F3>",  run = "plugin yazipane preview-max", desc = "プレビューを最大化 / 元に戻す" },
 	{ on = "<F5>",  run = "plugin yazipane copy", desc = "選択ファイルを反対ペインへコピー" },
 	{ on = "<F6>",  run = "plugin yazipane move", desc = "選択ファイルを反対ペインへ移動" },
+	{ on = "<F7>",  run = "create", desc = "ファイルを作成（最後に \\ を付けるとフォルダ）" },
+	{ on = "<F8>",  run = "remove", desc = "選択ファイルをごみ箱へ移動" },
 	{ on = "=",     run = "plugin yazipane push", desc = "反対ペインをこちらと同じ場所へ" },
 	{ on = "<A-o>", run = "plugin yazipane pull", desc = "こちらを反対ペインと同じ場所へ" },
 	{ on = "<A-s>", run = "plugin yazipane swap", desc = "左右のフォルダを入れ替え" },

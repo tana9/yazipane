@@ -664,6 +664,27 @@ local function swap()
 	ya.emit("cd", { dest, raw = true })
 end
 
+-- WezTerm に、反対のペインへ移るよう知らせる（Tab）。移動は wezterm.lua の user-var-changed が行う。
+-- WezTerm のキーにすると、エディタや入力欄の Tab まで奪ってしまうため、一覧のキーとして受け取って知らせる。
+-- 同じ値を続けて送っても変化として届くよう、値（base64 の "0" / "1"）を毎回変える。
+local switch_pane = ya.sync(function(state)
+	state.switch_flag = not state.switch_flag
+	io.stdout:write("\27]1337;SetUserVar=yazipane_switch=" .. (state.switch_flag and "MQ==" or "MA==") .. "\7")
+	io.stdout:flush()
+end)
+
+-- カーソル位置がフォルダなら入り、それ以外は yazi の open に任せる（Enter）。
+-- 選択中・範囲選択中は、選択した項目を開く yazi の動作を変えない。
+local enter_or_open = ya.sync(function()
+	local tab = cx.active
+	local h = tab.current.hovered
+	if h and h.cha.is_dir and #tab.selected == 0 and tab.mode.is_normal then
+		ya.emit("enter", {})
+	else
+		ya.emit("open", {})
+	end
+end)
+
 -- カーソル位置のディレクトリを反対ペインで開く（Alt+I）
 local function open_in_peer()
 	local dir = get_hovered_dir()
@@ -1217,7 +1238,8 @@ end
 -- yazipane 独自のキーの一覧（yazi のヘルプ F1 には WezTerm 側のキーが出ないので、まとめて見られるようにする）
 local HELP = {
 	"── ペイン（WezTerm）──",
-	"Ctrl+Tab / Ctrl+Shift+Tab   次 / 前のペインへ",
+	"Tab                         反対のペインへ（yazi の一覧で）",
+	"Ctrl+Tab / Ctrl+Shift+Tab   次 / 前のペインへ（エディタの中でも）",
 	"Ctrl+Shift+Z                1 画面 / 2 画面の切り替え",
 	"Ctrl+Shift+Alt+← / →        ペインの境目を動かす",
 	"Ctrl+Shift+E                左右を同じ幅に戻す",
@@ -1233,6 +1255,12 @@ local HELP = {
 	"Alt+B             左右のフォルダの組を保存 / 復元 / 削除",
 	"q                 両方のペインを終了",
 	"",
+	"── ファイルの操作（yazi）──",
+	"Enter             フォルダに入る / ファイルを開く",
+	"F7 / F8           作成 / ごみ箱へ移動",
+	"i                 ファイルの詳細を表示",
+	"r                 複数選択時はエディタで一括リネーム",
+	"",
 	"── Windows との連携 ──",
 	"Ctrl+C / Ctrl+V   クリップボードへコピー / から貼り付け",
 	"Alt+X             クリップボードへ切り取り",
@@ -1240,7 +1268,6 @@ local HELP = {
 	"Alt+D             ドライブ・共有フォルダを選んで移動",
 	"Alt+E             エクスプローラーで開く",
 	"!                 今のフォルダで Windows Terminal を開く",
-	"r                 複数選択時はエディタで一括リネーム（yazi）",
 	"",
 	"── 表示 ──",
 	"Alt+L             列の表示（2 画面用 / yazi 本来の 3 列）",
@@ -1335,6 +1362,7 @@ end
 -- keymap.toml の "plugin yazipane <操作>" の <操作> → 処理（プラグインへの引数は 1 語にする）。
 -- 反対ペインが無くても使える操作
 local ACTIONS = {
+	enter = enter_or_open,
 	menu = context_menu,
 	-- Shift+F10 用。マウスを動かさないので、カーソル位置のファイルの上にメニューを出す。
 	["menu-at-cursor"] = function() context_menu(true) end,
@@ -1357,6 +1385,7 @@ local ACTIONS = {
 
 -- 反対ペイン（yazipane から起動された相手の yazi）が必要な操作
 local PEER_ACTIONS = {
+	["switch-pane"] = switch_pane,
 	push = send_push,
 	pull = pull,
 	swap = swap,

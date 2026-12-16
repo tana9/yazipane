@@ -679,6 +679,16 @@ test("タイマーが止まっていたら（最後に動いてから 2 秒よ�
 	eq(#ctx.timers, 2, "古いタイマーは次を予約しない")
 end)
 
+test("Tab: yazi からの知らせで Ctrl+Tab と同じようにペインを移動し、Tab 自体は奪わない", function()
+	local ctx = load()
+	local l = ctx.panes()
+	ctx.handlers["user-var-changed"](ctx.window, l, "yazipane_switch", "1")
+	eq(#ctx.actions, 1, "1 回だけ移動する")
+	local a, ctrl_tab = ctx.actions[1].action, ctx.key("Tab", "CTRL")
+	eq(a.action .. " " .. a.arg, ctrl_tab.action .. " " .. ctrl_tab.arg, "Ctrl+Tab と同じ動作")
+	eq(ctx.key("Tab", nil), nil, "修飾なしの Tab は割り当てない")
+end)
+
 -- ---- 左右を同じ幅に戻す（Ctrl+Shift+E） ----
 
 test("Ctrl+Shift+E: 左のペインの右端を動かして同じ幅にする", function()

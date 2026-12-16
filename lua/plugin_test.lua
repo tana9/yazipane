@@ -66,6 +66,7 @@ local function load(opts)
 				cursor = opts.cursor, offset = opts.offset,
 			},
 			selected = opts.selected or {},
+			mode = { is_normal = not opts.visual },
 		},
 	}
 	local url_meta = {}
@@ -949,7 +950,7 @@ test("Alt+H: キー一覧に keymap.toml の yazipane のキーがすべて載�
 	local help = src:read("a"):match("local HELP = (%b{})")
 	src:close()
 	local names = {
-		["<F3>"] = "F3", ["<F5>"] = "F5", ["<F6>"] = "F6", ["<A-o>"] = "Alt+O", ["<A-s>"] = "Alt+S", ["<A-i>"] = "Alt+I", ["<A-x>"] = "Alt+X", ["<A-n>"] = "Alt+N",
+		["<Tab>"] = "Tab", ["i"] = "i", ["<Enter>"] = "Enter", ["<F3>"] = "F3", ["<F5>"] = "F5", ["<F6>"] = "F6", ["<F7>"] = "F7", ["<F8>"] = "F8", ["<A-o>"] = "Alt+O", ["<A-s>"] = "Alt+S", ["<A-i>"] = "Alt+I", ["<A-x>"] = "Alt+X", ["<A-n>"] = "Alt+N",
 		["<A-b>"] = "Alt+B", ["<A-d>"] = "Alt+D", ["<A-e>"] = "Alt+E", ["<S-F10>"] = "Shift+F10", ["<C-c>"] = "Ctrl+C", ["<C-v>"] = "Ctrl+V",
 		["<A-p>"] = "Alt+P", ["<A-l>"] = "Alt+L", ["<A-c>"] = "Alt+C", ["<A-h>"] = "Alt+H", ["q"] = "q", ["="] = "=", ["!"] = "!",
 	}
@@ -1161,6 +1162,42 @@ test("Alt+S: 左右のフォルダを入れ替える。同じフォルダなら�
 	ctx = yazipane { peer_cwd = "C:\\work" }
 	ctx.run("swap")
 	eq(#pubs(ctx, "yazipane-cd") + #ctx.emitted("cd"), 0, "何もしない")
+end)
+
+test("Tab: 押すたびに違う値で WezTerm に知らせる", function()
+	local ctx = yazipane {}
+	local written = {}
+	local stdout = io.stdout
+	io.stdout = { write = function(_, s) written[#written + 1] = s end, flush = function() end }
+	local ok, err = pcall(function() ctx.run("switch-pane") ctx.run("switch-pane") end)
+	io.stdout = stdout
+	assert(ok, err)
+	eq(#written, 2, "知らせた回数")
+	eq(written[1], "\27]1337;SetUserVar=yazipane_switch=MQ==\7", "1 回目")
+	eq(written[2], "\27]1337;SetUserVar=yazipane_switch=MA==\7", "2 回目")
+end)
+
+test("Enter: フォルダなら入り、ファイルなら開く", function()
+	local ctx = yazipane { hovered = file("sub", nil, true) }
+	ctx.run("enter")
+	eq(#ctx.emitted("enter"), 1, "フォルダに入る")
+	eq(#ctx.emitted("open"), 0, "フォルダは開かない")
+	ctx = yazipane { hovered = file("a.txt") }
+	ctx.run("enter")
+	eq(#ctx.emitted("open"), 1, "ファイルを開く")
+	eq(#ctx.emitted("enter"), 0, "ファイルには入らない")
+end)
+
+test("Enter: 選択中・範囲選択中は、フォルダの上でも選択した項目を開く", function()
+	for _, opts in ipairs {
+		{ hovered = file("sub", nil, true), selected = selected("C:\\work\\a.txt") },
+		{ hovered = file("sub", nil, true), visual = true },
+	} do
+		local ctx = yazipane(opts)
+		ctx.run("enter")
+		eq(#ctx.emitted("open"), 1, "選択した項目を開く")
+		eq(#ctx.emitted("enter"), 0, "フォルダには入らない")
+	end
 end)
 
 test("Alt+I: カーソル位置のフォルダを反対ペインで開く。フォルダでなければ警告", function()

@@ -104,6 +104,8 @@ yazipane のコードを変更するエージェント向けの注意点。プ�
     この 2 つの経路（`watch_yield` / `on_return`）では `foreground` を呼ばない。前面のプロセスの確認は、取りこぼしたときの備え。
   - 自動 1 画面は yazi に伝えない（`layout-single` を送ると、閉じた直後に 3 列表示が一瞬見える）。
   - `--debug` のときは `wezterm.log`（`task log` で見られる）に前面のプロセスの変化を書く。
+- `Tab` のペイン移動は WezTerm のキーにしない（エディタや入力欄の Tab を奪うため）。yazi の一覧のキーで受け、
+  `main.lua` の `switch_pane` が `yazipane_switch` で知らせ、`wezterm.lua` の `user-var-changed` が移動する。
 - プラグインから反対ペインへの送信は `main.lua` の `pub()` を使う（相手が未接続・終了済みでもエラーにしない）。`ps.pub_to` を直接呼ばない。
 - `init.lua` は yazi の内部フィールド（`Current` の `_area` / `_folder.window`）に依存している。読めない場合は yazi の既定の動作に戻す作りを保つ。
 - Shell の UI オブジェクト（右クリックメニュー / IDataObject）は 1 つのフォルダの中身にしか作れない（`interop.ParseShellItems`）。

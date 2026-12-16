@@ -117,6 +117,10 @@ try {
     Test-Step 'Alt+O: こちらを反対ペインと同じ場所へ' { & $dirsAre $L $L }
     & ya pub-to $right yazipane-cd --str $R | Out-Null
     Test-Step '反対ペインを復元してから次の操作に進む' { & $dirsAre $L $R }
+    Send-Emit $left reveal, (Join-Path $L 'sub'); Send-Emit $left plugin, yazipane, enter
+    Test-Step 'Enter: フォルダに入る' { & $dirsAre (Join-Path $L 'sub') $R }
+    Send-Emit $left cd, $L
+    Test-Step 'Enter: 元のフォルダへ戻してから次の操作に進む' { & $dirsAre $L $R }
 
     # この起動の左ペインのログを使う（別の yazipane のログとは混ぜない）
     $logDir = Get-ChildItem (Join-Path $state 'logs') -Directory | Where-Object Name -Like "*-$($launcher.Id)-*" | Select-Object -First 1
@@ -160,6 +164,13 @@ try {
         (wezterm cli get-text --pane-id $rightPane) -notmatch '(?m)^ ▶ '
     }
     Test-Step 'ウィンドウタイトルが左ペインの名前に戻る' { (& $title) -eq '長いファイル名のテスト.txt — yazipane' }
+
+    # 実際の Tab をペインに送り、yazi → WezTerm の知らせでペインが移ることを確かめる
+    $activePane = { (wezterm cli list --format json | ConvertFrom-Json | Where-Object is_active).pane_id }
+    wezterm cli send-text --pane-id $leftPane --no-paste ([string][char]9)
+    Test-Step 'Tab: 左から右のペインへ移動する' { (& $activePane) -eq $rightPane }
+    wezterm cli send-text --pane-id $rightPane --no-paste ([string][char]9)
+    Test-Step 'Tab: 右から左のペインへ戻る' { (& $activePane) -eq $leftPane }
 
     # yazi の既定の履歴移動は対象ペインだけに作用する。
     Send-Emit $left cd, (Join-Path $L 'sub')
@@ -342,6 +353,13 @@ try {
     $duals = @(Select-String -Path $plog -Pattern 'left layout dual').Count
     wezterm cli zoom-pane --pane-id $leftPane --unzoom
     Test-Step 'WezTerm で 2 画面に戻すと yazi も 2 画面用の列に戻る' { @(Select-String -Path $plog -Pattern 'left layout dual').Count -gt $duals }
+
+    wezterm cli zoom-pane --pane-id $leftPane --zoom
+    Test-Step 'Tab: 移動の前に 1 画面にする' { & $anyZoomed }
+    wezterm cli send-text --pane-id $leftPane --no-paste ([string][char]9)
+    Test-Step 'Tab: 1 画面なら 2 画面に戻して移動する' { (& $activePane) -eq $rightPane -and -not (& $anyZoomed) }
+    wezterm cli send-text --pane-id $rightPane --no-paste ([string][char]9)
+    Test-Step 'Tab: 左のペインに戻してから次の操作に進む' { (& $activePane) -eq $leftPane }
 
     # 前回のフォルダの記録
     Test-Step '今のフォルダを記録する' { (Get-Content (Join-Path $state 'last-left.txt') -Raw).Trim() -eq $L }
