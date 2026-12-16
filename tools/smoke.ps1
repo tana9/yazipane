@@ -136,9 +136,12 @@ try {
     $env:WEZTERM_UNIX_SOCKET = Join-Path $env:USERPROFILE ".local\share\wezterm\gui-sock-$wez"
     $anyZoomed = { @(wezterm cli list --format json | ConvertFrom-Json | Where-Object is_zoomed).Count -gt 0 }
     # 1 画面になったことを、コマンドが終わる前（約 9 秒）に確かめる
+    $layouts = @(Select-String -Path $plog -Pattern 'left layout').Count
     Send-Emit $left shell, 'ping -n 10 127.0.0.1', '--block'
     Test-Step 'エディタなど（shell --block）を開いている間は 1 画面' { & $anyZoomed } 8
     Test-Step '閉じたら 2 画面に戻る' { -not (& $anyZoomed) } 25
+    Start-Sleep -Seconds 1
+    Test-Step 'エディタなどの開閉では yazi の列を切り替えない' { @(Select-String -Path $plog -Pattern 'left layout').Count -eq $layouts } 1
 
     # 1 画面 / 2 画面の切り替え（Ctrl+Shift+Z）は WezTerm に任せている。WezTerm 側で切り替えても yazi の列が追従する
     $leftPane = (wezterm cli list --format json | ConvertFrom-Json | Where-Object { $_.cwd -like '*left*' } | Select-Object -First 1).pane_id

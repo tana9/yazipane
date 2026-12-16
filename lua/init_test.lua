@@ -64,4 +64,27 @@ test("カーソル位置の名前を変更時だけ安全に WezTerm に知ら�
 		.. "\27]1337;SetUserVar=yazipane_filename=\7")
 end)
 
+test("画面の幅が変わったときだけ WezTerm に知らせる", function()
+	local stdout, preload, loaded = io.stdout, package.preload["yazipane"], package.loaded["yazipane"]
+	local writes = {}
+	io.stdout = { write = function(_, text) writes[#writes + 1] = text end, flush = function() end }
+	package.loaded["yazipane"] = nil
+	package.preload["yazipane"] = function() return { setup = function() end } end
+	Root = { redraw = function() end, _area = { w = 40 } }
+	Current = { click = function() end }
+	cx = { layer = "mgr", active = { current = {} } }
+	local ok, err = pcall(function()
+		dofile(INIT)
+		Root:redraw()
+		Root:redraw()
+		Root._area = { w = 80 }
+		Root:redraw()
+	end)
+	io.stdout, package.preload["yazipane"], package.loaded["yazipane"] = stdout, preload, loaded
+	if not ok then error(err) end
+	local widths = {}
+	for value in table.concat(writes):gmatch("yazipane_width=([^\7]*)\7") do widths[#widths + 1] = value end
+	eq(table.concat(widths, ","), "NDA=,ODA=")
+end)
+
 T.finish()

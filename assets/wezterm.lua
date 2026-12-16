@@ -151,6 +151,18 @@ local function sync_layout(window, tab, automatic)
       end
     end
   end
+  -- エディタなどを開いている間の自動 1 画面は、yazi が見えないので伝えない
+  -- （伝えると、閉じた直後に 3 列表示が一瞬見えてから 2 画面用に戻る）。伝えていなければ、戻ったことも伝えない。
+  local silent_key = 'yazipane_silent_zoom_' .. tostring(tab:tab_id())
+  if zoomed and automatic then
+    wezterm.GLOBAL[silent_key] = true
+    return
+  end
+  local silent = wezterm.GLOBAL[silent_key]
+  wezterm.GLOBAL[silent_key] = nil
+  if not zoomed and silent then
+    return
+  end
   -- 最初の確認では今の状態を覚えるだけ（起動直後の yazi は 2 画面用の表示なので、伝えることはない）
   if previous == nil and not zoomed then
     return
@@ -197,6 +209,9 @@ end)
 -- ---- エディタなどを開いている間だけ 1 画面にする ----
 -- yazi からエディタ（nvim など、画面を止めて開くもの）を開くと、ペインの前面のプロセスが yazi 以外になる。
 -- それが続いていたらそのペインを 1 画面にし、yazi に戻ったら 2 画面に戻す。
+-- ただし前面のプロセスは最大 0.3 秒ほど古いことがあり、それを待つとエディタが半分の幅で描画されてから広がって見える。
+-- そこで普段は、yazi が画面を譲るときに代替画面を抜けること（タイトルも変わるので update-status がすぐ呼ばれる）と、
+-- 戻ったときに知らせてくる画面の幅（init.lua の yazipane_width）で切り替え、前面のプロセスは取りこぼしたときの備えにする。
 -- 自分で 1 画面にしていた場合と、開いている途中で自分で 2 画面に戻した場合は、そのままにする。
 
 local DEBUG_LOG = os.getenv 'YAZIPANE_DEBUG' == '1' and os.getenv 'YAZIPANE_LOG_DIR'
@@ -222,6 +237,16 @@ local BACKGROUND = {
 }
 -- 前面が yazi 以外になってから 1 画面にするまでの回数（定期的な確認の間隔ごと。一瞬のものを除くため）
 local BUSY_CHECKS = 2
+-- yazi が画面を譲ってから 1 画面にするまでの秒数。yazi の終了でも代替画面を抜けるので、まだペインがあるかを確かめ直す
+local YIELD_DELAY = 0.05
+-- 戻った知らせが来ず、ほかのプロセスも一度も見つからないまま yazi が前面のとき、戻ったとみなすまでの回数
+local IDLE_CHECKS = 3
+
+--- yazi が画面を譲っている（代替画面を抜けている）か。起動直後でまだ一度も描画していないときは数えない。
+local function has_yielded(pane)
+  if not pane:get_user_vars().yazipane_layer then return false end
+  return not pane:is_alt_screen_active()
+end
 
 --- ペインの前面のプロセス（名前を小文字で、と表示用のコマンドライン）。無ければ nil。
 --- Windows の WezTerm は、終了したプロセスを前面として報告し続けることがあるので、まだ動いているかも確かめる。
@@ -314,38 +339,125 @@ local function ime_off(window, pane, retries)
   end
 end
 
+-- ペインごとの状態は wezterm.GLOBAL.yazipane_busy に置く。
+-- WezTerm は途中で設定の Lua を作り直すことがあるので、ローカル変数では状態が消えたり二重になったりする。
+-- GLOBAL の中身は書き換えずに、毎回新しい表を作って入れ直す。
+
+--- 1 つのペインの状態だけを入れ直す（ほかのペインの状態はそのまま）。
+local function set_busy_state(tab, key, new)
+  local old = wezterm.GLOBAL.yazipane_busy or {}
+  local state = {}
+  for _, p in ipairs(tab:panes_with_info()) do
+    local k = tostring(p.pane:pane_id())
+    state[k] = k == key and new or old[k]
+  end
+  wezterm.GLOBAL.yazipane_busy = state
+end
+
+--- エディタなどを開いたペインを 1 画面にする。自分で 1 画面にしていたら何もしない。1 画面にしたら true。
+local function zoom_for(tab, pane, reason)
+  if is_zoomed(tab) then return false end
+  pane:activate()
+  tab:set_zoomed(true)
+  dbg(string.format('pane %s: %s を開いている間は 1 画面にする', pane:pane_id(), reason))
+  return true
+end
+
+--- 自動で 1 画面にしていたら 2 画面に戻す。戻したら true。
+local function unzoom_for(tab, pane, state)
+  if not state.zoomed_by_us or not is_zoomed(tab) then return false end
+  tab:set_zoomed(false)
+  dbg(string.format('pane %s: yazi に戻ったので 2 画面に戻す', pane:pane_id()))
+  return true
+end
+
+-- 次の 2 つは、前面のプロセスを調べずに切り替える（調べるのに数百ミリ秒かかることがあり、その間の表示が崩れて見えるため）。
+
+--- yazi が画面を譲っていたら、少し待って確かめ直してから 1 画面にする。確かめ直すのを待っている間は true。
+local function watch_yield(window, tab)
+  local ids = wezterm.GLOBAL.yazipane_ids or {}
+  for _, p in ipairs(tab:panes_with_info()) do
+    local pane = p.pane
+    local key = tostring(pane:pane_id())
+    local yield_key = 'yazipane_yielded_' .. key
+    local yielded = ids[key] ~= nil and has_yielded(pane)
+    if yielded and not wezterm.GLOBAL[yield_key] then
+      wezterm.GLOBAL.yazipane_yield_wait = os.time()
+      wezterm.time.call_after(YIELD_DELAY, function()
+        wezterm.GLOBAL.yazipane_yield_wait = nil
+        local ok, err = pcall(function()
+          local now = window:active_tab()
+          local state = (wezterm.GLOBAL.yazipane_busy or {})[key] or {}
+          if not now or wezterm.GLOBAL.yazipane_auto_zoom == false or state.handled then return end
+          for _, q in ipairs(now:panes_with_info()) do
+            if tostring(q.pane:pane_id()) == key and has_yielded(q.pane) then
+              sync_layout(window, now)
+              local zoomed = zoom_for(now, q.pane, '画面を使うもの')
+              set_busy_state(now, key, { count = 0, idle = 0, handled = true, zoomed_by_us = zoomed, ime_busy = true })
+              sync_layout(window, now, zoomed)
+              return
+            end
+          end
+        end)
+        if not ok then dbg('yield: ' .. tostring(err)) end
+      end)
+    end
+    wezterm.GLOBAL[yield_key] = yielded
+  end
+  -- 設定の Lua が作り直されてタイマーが止まっても待ち続けないよう、古いものは無視する
+  local wait = wezterm.GLOBAL.yazipane_yield_wait
+  return wait ~= nil and os.time() - wait <= 1
+end
+
+--- yazi に戻った知らせが届いたときの処理。
+local function on_return(window, pane)
+  local tab = window:active_tab()
+  local key = tostring(pane:pane_id())
+  local state = (wezterm.GLOBAL.yazipane_busy or {})[key]
+  if not tab or not state or not state.handled or wezterm.GLOBAL.yazipane_auto_zoom == false then return end
+  sync_layout(window, tab)
+  local changed = unzoom_for(tab, pane, state)
+  set_busy_state(tab, key, { name = state.name, count = 0, handled = false, zoomed_by_us = false, ime_busy = state.ime_busy })
+  sync_layout(window, tab, changed)
+end
+
 wezterm.on('user-var-changed', function(window, pane, name, value)
   if name == 'yazipane_layer' then
     dbg(string.format('ime: layer pane %s %s', pane:pane_id(), value))
     if value == 'mgr' then ime_off(window, pane) end
+  elseif name == 'yazipane_width' then
+    -- yazi は画面を譲っている間は描画しないので、1 画面にした後に幅の変化が届いたら、yazi に戻ったということ
+    on_return(window, pane)
   end
 end)
 
--- ペインごとの状態は wezterm.GLOBAL.yazipane_busy に置く。
--- WezTerm は途中で設定の Lua を作り直すことがあるので、ローカル変数では状態が消えたり二重になったりする。
--- GLOBAL の中身は書き換えずに、毎回新しい表を作って入れ直す。
-local function auto_zoom(window, tab, enabled)
+--- 前面のプロセスから、エディタなどの開閉を確かめる。1 画面 / 2 画面を切り替えたかと、IME をオフにするペインを返す。
+local function auto_zoom(tab, enabled)
   local ids = wezterm.GLOBAL.yazipane_ids or {}
   local old = wezterm.GLOBAL.yazipane_busy or {}
   local state = {}
   local changed = false
+  local ime_panes = {}
   for _, p in ipairs(tab:panes_with_info()) do
     local key = tostring(p.pane:pane_id())
     if ids[key] then
       local name, cmdline = foreground(p.pane)
       local busy = name ~= nil and not BACKGROUND[name]
+      local yielded = has_yielded(p.pane)
       local prev = old[key] or {}
       local tracked_name = prev.name
       if enabled then tracked_name = name end
       local s = {
         name = tracked_name,
         count = enabled and (busy and (prev.count or 0) + 1 or 0) or prev.count,
+        idle = prev.idle,
+        seen_busy = prev.seen_busy,
         handled = prev.handled,
         zoomed_by_us = prev.zoomed_by_us,
-        ime_busy = busy or (prev.ime_busy and name ~= 'yazi.exe'),
+        ime_busy = busy or yielded or (prev.ime_busy and name ~= 'yazi.exe'),
       }
-      if name == 'yazi.exe' and prev.ime_busy then
-        ime_off(window, p.pane)
+      if name == 'yazi.exe' and prev.ime_busy and not yielded then
+        ime_panes[#ime_panes + 1] = p.pane
       end
       if enabled and name ~= prev.name then
         dbg(string.format('pane %s foreground: %s (%s)', key, tostring(name), tostring(cmdline)))
@@ -354,29 +466,25 @@ local function auto_zoom(window, tab, enabled)
       if enabled and s.count >= BUSY_CHECKS and not s.handled then
         -- 1 回だけ処理する（途中で自分で 2 画面に戻したら、閉じるまでそのまま）
         s.handled = true
-        if not is_zoomed(tab) then
-          p.pane:activate()
-          tab:set_zoomed(true)
-          changed = true
-          s.zoomed_by_us = true
-          dbg(string.format('pane %s: %s を開いている間は 1 画面にする', key, name))
+        s.seen_busy = true
+        s.idle = 0
+        s.zoomed_by_us = zoom_for(tab, p.pane, name)
+        changed = changed or s.zoomed_by_us
+      elseif enabled and s.handled then
+        s.seen_busy = s.seen_busy or busy
+        -- エディタが裏で起動するもの（git.exe など）を、yazi に戻ったと取り違えないよう、yazi か不明のときだけ数える
+        s.idle = not yielded and (not name or name == 'yazi.exe') and (s.idle or 0) + 1 or 0
+        if (name == 'yazi.exe' and s.idle > 0 and s.seen_busy) or s.idle >= IDLE_CHECKS then
+          changed = unzoom_for(tab, p.pane, s) or changed
+          s.handled, s.seen_busy, s.zoomed_by_us = false, false, false
         end
-      elseif enabled and s.count == 0 and s.handled then
-        s.handled = false
-        if s.zoomed_by_us and is_zoomed(tab) then
-          tab:set_zoomed(false)
-          changed = true
-          dbg(string.format('pane %s: yazi に戻ったので 2 画面に戻す', key))
-        end
-        s.zoomed_by_us = false
       end
       state[key] = s
     end
   end
   wezterm.GLOBAL.yazipane_busy = state
-  return changed
+  return changed, ime_panes
 end
-
 -- ---- 定期的な確認 ----
 -- 1 画面 / 2 画面の変化と、エディタなどの開閉を CHECK_INTERVAL 秒ごとに確かめる。
 -- タブバーを隠しているので update-status は定期的には呼ばれない（画面の更新などのときだけ）。
@@ -474,10 +582,14 @@ local function check(window)
   local tab = window:active_tab()
   if tab then
     local ok, err = pcall(function()
-      local automatic = auto_zoom(window, tab, wezterm.GLOBAL.yazipane_auto_zoom ~= false)
+      -- 前面のプロセスを調べるとタイマーが遅れるので、待っている間は調べない
+      if watch_yield(window, tab) then return end
+      local automatic, ime_panes = auto_zoom(tab, wezterm.GLOBAL.yazipane_auto_zoom ~= false)
       sync_layout(window, tab, automatic)
       sync_focus(tab)
       write_pane_geometry(window, tab)
+      -- zenhan を待つ間にほかのイベントが状態を変えることがあるので、状態を入れ終えてから最後に呼ぶ
+      for _, pane in ipairs(ime_panes) do ime_off(window, pane) end
     end)
     if not ok then
       dbg('check: ' .. tostring(err))

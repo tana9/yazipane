@@ -97,6 +97,12 @@ yazipane のコードを変更するエージェント向けの注意点。プ�
   - 設定の Lua が作り直されるとタイマーも止まる。`automatically_reload_config = false` は、同じフォルダの `last-*.txt` などが cd のたびに書き換わって再読み込みが何度も起き、タイマーが止まるのを防ぐため。外さない。
   - 状態は `wezterm.GLOBAL` に置き、中身を書き換えずに毎回新しい表を入れ直す。
   - Windows の WezTerm は終了したプロセスを前面として報告し続けることがあるので、`wezterm.procinfo.get_info_for_pid` で生きているかも確かめる。yazi が裏で起動するもの（`file.exe`、`git.exe`、検索の `fd.exe` / `rg.exe`、プレビューの `7z.exe` / `ffmpeg.exe` など）は `BACKGROUND` に入れて数えない。
+  - エディタの開閉は、前面のプロセスではなく yazi の画面の状態で先に見つける。前面のプロセスは古いことがある上、
+    `get_foreground_process_info` に数百ミリ秒かかることがあり、待つとエディタが半分の幅で描画されてから広がって見える。
+    開くとき: yazi が代替画面を抜ける（タイトルも変わるので `update-status` がすぐ来る。終了でも抜けるので `YIELD_DELAY` 後に確かめ直す）。
+    閉じるとき: `init.lua` の `Root:redraw` が画面の幅の変化を `yazipane_width` で知らせる（画面を譲っている間は描画されない）。
+    この 2 つの経路（`watch_yield` / `on_return`）では `foreground` を呼ばない。前面のプロセスの確認は、取りこぼしたときの備え。
+  - 自動 1 画面は yazi に伝えない（`layout-single` を送ると、閉じた直後に 3 列表示が一瞬見える）。
   - `--debug` のときは `wezterm.log`（`task log` で見られる）に前面のプロセスの変化を書く。
 - プラグインから反対ペインへの送信は `main.lua` の `pub()` を使う（相手が未接続・終了済みでもエラーにしない）。`ps.pub_to` を直接呼ばない。
 - `init.lua` は yazi の内部フィールド（`Current` の `_area` / `_folder.window`）に依存している。読めない場合は yazi の既定の動作に戻す作りを保つ。

@@ -21,7 +21,7 @@ end
 -- 描画中に外部コマンドを起動せず、アクティブなペインかどうかは WezTerm 側で確かめる。
 if Root and type(Root.redraw) == "function" then
 	local redraw = Root.redraw
-	local last_layer, last_name
+	local last_layer, last_name, last_width
 	function Root:redraw()
 		---@diagnostic disable-next-line: undefined-field
 		local layer = tostring(cx.layer)
@@ -29,6 +29,14 @@ if Root and type(Root.redraw) == "function" then
 			last_layer = layer
 			local value = layer == "mgr" and "bWdy" or "b3RoZXI="
 			io.stdout:write("\27]1337;SetUserVar=yazipane_layer=" .. value .. "\7")
+			io.stdout:flush()
+		end
+		-- エディタなどから戻ったとき、WezTerm がすぐ 2 画面に戻せるよう、画面の幅の変化を知らせる
+		-- （画面を譲っている間は描画されないので、1 画面になった後の変化は戻ったときに初めて届く）
+		local width = self._area and self._area.w
+		if width and width ~= last_width then
+			last_width = width
+			io.stdout:write("\27]1337;SetUserVar=yazipane_width=" .. base64(tostring(width)) .. "\7")
 			io.stdout:flush()
 		end
 		local hovered = cx.active and cx.active.current and cx.active.current.hovered

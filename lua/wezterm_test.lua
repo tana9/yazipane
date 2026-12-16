@@ -30,6 +30,7 @@ local function new_pane(id, opts)
 		end
 		return { executable = "C:\\bin\\" .. self.fg, pid = self.pid, argv = { self.fg } }
 	end
+	function p:is_alt_screen_active() return not self.yielded end
 	function p:activate() self.tab_.active = self end
 	function p:tab() return self.tab_ end
 	return p
@@ -455,6 +456,90 @@ test("自動 1 画面: 開いている途中で自分で 2 画面に戻したら
 	ctx.update()
 	ctx.update()
 	eq(ctx.tab.zoomed, l, "閉じてからもう一度開いたら、また 1 画面にする")
+end)
+
+test("自動 1 画面: yazi が画面を譲ったら、前面のプロセスを待たずに 1 画面にし、戻った知らせですぐ 2 画面に戻す", function()
+	local ctx = load()
+	local l = ctx.panes()
+	ctx.update()
+	l.yielded = true
+	ctx.update()
+	eq(ctx.tab.zoomed, nil, "終了かもしれないので、確かめ直すまで待つ")
+	ctx.timers[#ctx.timers]()
+	eq(ctx.tab.zoomed, l, "1 画面にする")
+	ctx.update()
+	l.yielded = false
+	ctx.update()
+	eq(ctx.tab.zoomed, l, "前面のプロセスが古くて yazi のままでも、すぐには戻さない")
+	l.fg = "nvim.exe"
+	ctx.update()
+	ctx.handlers["user-var-changed"](ctx.window, l, "yazipane_width", "80")
+	eq(ctx.tab.zoomed, nil, "前面のプロセスが古くて nvim のままでも、戻った知らせで 2 画面に戻す")
+	eq(#ctx.background, 0, "yazi の列は変えない")
+end)
+
+test("自動 1 画面: yazi が終了して代替画面を抜けたときは 1 画面にしない", function()
+	local ctx = load()
+	local l = ctx.panes()
+	ctx.update()
+	l.yielded = true
+	ctx.update()
+	table.remove(ctx.tab.panes, 1)
+	ctx.tab.active = ctx.tab.panes[1]
+	ctx.timers[#ctx.timers]()
+	eq(ctx.tab.zoomed, nil)
+end)
+
+test("自動 1 画面: すぐ終わって戻った知らせも無ければ、yazi が続いたところで 2 画面に戻す", function()
+	local ctx = load()
+	local l = ctx.panes()
+	l.yielded = true
+	ctx.update()
+	ctx.timers[#ctx.timers]()
+	l.yielded = false
+	ctx.update()
+	ctx.update()
+	eq(ctx.tab.zoomed, l)
+	ctx.update()
+	eq(ctx.tab.zoomed, nil)
+end)
+
+test("自動 1 画面: エディタが裏で git などを起動しても 2 画面に戻さない", function()
+	local ctx = load()
+	local l = ctx.panes()
+	l.fg = "nvim.exe"
+	ctx.update()
+	ctx.update()
+	l.fg = "git.exe"
+	for _ = 1, 5 do ctx.update() end
+	eq(ctx.tab.zoomed, l)
+end)
+
+test("自動 1 画面: 自分で 1 画面にしたときの幅の変化では 2 画面に戻さない", function()
+	local ctx = load()
+	local l = ctx.panes()
+	ctx.update()
+	ctx.tab:set_zoomed(true)
+	ctx.update()
+	ctx.handlers["user-var-changed"](ctx.window, l, "yazipane_width", "80")
+	eq(ctx.tab.zoomed, l)
+end)
+
+test("自動 1 画面: 途中で自分で 2 画面 → 1 画面にしたら、列の切り替えを yazi に伝える", function()
+	local ctx = load()
+	local l = ctx.panes()
+	l.fg = "nvim.exe"
+	ctx.update()
+	ctx.update()
+	ctx.tab:set_zoomed(false)
+	ctx.update()
+	eq(#ctx.background, 0, "伝えていない 1 画面から戻しただけなら伝えない")
+	ctx.tab:set_zoomed(true)
+	ctx.update()
+	eq(table.concat(ctx.background, ";"), "ya.exe emit-to 11 plugin yazipane layout-single")
+	l.fg = "yazi.exe"
+	ctx.update()
+	eq(#ctx.background, 3, "伝えた 1 画面から戻ったら、両方を 2 画面用にする")
 end)
 
 -- ---- yazi への列の切り替えの通知 ----
