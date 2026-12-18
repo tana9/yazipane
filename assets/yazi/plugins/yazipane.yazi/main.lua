@@ -25,6 +25,8 @@ local EXE = os.getenv("YAZIPANE_EXE")
 local HAS_EXE = EXE ~= nil and EXE ~= ""
 local SIDE = os.getenv("YAZIPANE_SIDE")
 local STATE_DIR = os.getenv("YAZIPANE_STATE_DIR")
+local PANE_ID = os.getenv("YAZIPANE_PANE_ID")
+local SHELL = os.getenv("YAZIPANE_SHELL")
 
 -- セッションとペインごとに別ファイルへ書き、他のプロセスとの競合を避ける。
 local DEBUG = os.getenv("YAZIPANE_DEBUG") == "1"
@@ -1278,6 +1280,88 @@ local function open_explorer()
 	end
 end
 
+-- ターミナルに切り替えている間のシェルに、プロンプトを出すたびに今のフォルダを書き出させるための引数。
+-- cmd の二重引用符の中に入れるので、二重引用符と % は使わない（% は yazi の shell も置き換える）
+local NU_HOOK = "$env.config.hooks.pre_prompt = ($env.config.hooks.pre_prompt | append {|| $env.PWD | save -f $env.YAZIPANE_CWD_FILE })"
+-- 元のプロンプトが直前のコマンドの成否を読めるよう、書き出しは元のプロンプトの後にする
+local PWSH_HOOK = "$global:YazipanePrompt = $function:prompt; function global:prompt { & $global:YazipanePrompt; "
+	.. "if ($PWD.Provider.Name -eq 'FileSystem') { [IO.File]::WriteAllText($env:YAZIPANE_CWD_FILE, $PWD.ProviderPath) } }"
+local SHELL_HOOKS = {
+	nu = ' -e "' .. NU_HOOK .. '"',
+	pwsh = ' -NoExit -Command "' .. PWSH_HOOK .. '"',
+	powershell = ' -NoExit -Command "' .. PWSH_HOOK .. '"',
+}
+
+-- すでにコマンドやスクリプトを指定しているとみなす引数（このときは引数を足さない）
+local RUNS_COMMAND = {}
+for _, arg in ipairs({ "-c", "-e", "-f", "--commands", "--execute", "-command", "-file", "-ec", "-enc", "-encodedcommand" }) do
+	RUNS_COMMAND[arg] = true
+end
+
+--- ターミナルとして開くシェルのコマンド行（普段の WezTerm の default_prog。無ければ WezTerm の既定と同じ cmd）
+local function shell_command()
+	local parts, name, runs_command = {}, nil, false
+	for arg in (SHELL ~= nil and SHELL ~= "" and SHELL or "cmd.exe"):gmatch("[^\t]+") do
+		if not name then
+			name = arg:match("([^/\\]+)$"):lower():gsub("%.exe$", "")
+		elseif RUNS_COMMAND[arg:lower()] then
+			runs_command = true
+		end
+		parts[#parts + 1] = arg:find("[%s&()^;,=]") and '"' .. arg .. '"' or arg
+	end
+	return table.concat(parts, " ") .. (not runs_command and SHELL_HOOKS[name] or "")
+end
+
+local function read_file(path)
+	local f = io.open(path, "r")
+	if not f then
+		return nil
+	end
+	local text = f:read("*a")
+	f:close()
+	return text
+end
+
+-- シェルが見つからなかったことを、フォルダの代わりに書いて知らせる（パスには使えない文字を含める）
+local NOT_FOUND = "?notfound"
+
+--- このペインを今のフォルダのターミナルに切り替え、シェルを終えたら一覧に戻る（Alt+T）。
+--- シェルの中で移動していれば、一覧も最後にいたフォルダへ移す（nu と PowerShell のみ）。
+--- Command で起動すると、シェルから開いたアプリまで終了時に閉じられる（ジョブ）ので、yazi の shell に任せる。
+local function terminal()
+	if not (STATE_DIR and PANE_ID) then
+		return notify("yazipane から起動された yazi ではありません", "warn")
+	end
+	local start = get_cwd()
+	local cwd_file = STATE_DIR .. "\\terminal-" .. PANE_ID .. ".txt"
+	local done_file = STATE_DIR .. "\\terminal-" .. PANE_ID .. "-done.txt"
+	os.remove(cwd_file)
+	os.remove(done_file)
+	ya.emit("shell", {
+		'set "YAZIPANE_CWD_FILE=' .. cwd_file .. '"& ' .. shell_command()
+			-- 9009 は cmd がコマンドを見つけられなかったとき。外側のかっこが無いと、後ろの type まで if の中身になる
+			.. '& (if errorlevel 9009 (if not errorlevel 9010 (echo ' .. NOT_FOUND .. '> "' .. cwd_file .. '")))'
+			.. '& type nul> "' .. done_file .. '"& exit /b 0',
+		block = true,
+	})
+	-- yazi の shell は終わったことを知らせないので、最後に作られるファイルを待つ
+	repeat ya.sleep(0.2) until read_file(done_file)
+	local cwd = read_file(cwd_file)
+	os.remove(cwd_file)
+	os.remove(done_file)
+	cwd = cwd and cwd:gsub("%s+$", "")
+	if cwd == NOT_FOUND then
+		return notify("シェルを起動できません: " .. (SHELL or "cmd.exe"):gsub("\t", " "), "error")
+	end
+	if not cwd or cwd == "" or cwd == start then
+		return
+	end
+	local cha = fs.cha(Url(cwd), true)
+	if cha and cha.is_dir then
+		ya.emit("cd", { cwd, raw = true })
+	end
+end
+
 --- 今のドライブの空き容量を取り直してステータスバーに出す（cd のときに request_free から呼ばれる）
 local function refresh_free()
 	local root = drive_root(get_cwd())
@@ -1325,6 +1409,7 @@ local HELP = {
 	"右クリック / Shift+F10   右クリックメニュー",
 	"Alt+D             ドライブ・共有フォルダを選んで移動",
 	"Alt+E             エクスプローラーで開く",
+	"Alt+T             ターミナルに切り替える（exit で戻る）",
 	"!                 今のフォルダで Windows Terminal を開く",
 	"",
 	"── 表示 ──",
@@ -1437,6 +1522,7 @@ local ACTIONS = {
 	drag = drag,
 	drives = drives,
 	explorer = open_explorer,
+	terminal = terminal,
 	free = refresh_free,
 	help = show_help,
 	quit = quit_both,

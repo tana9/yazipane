@@ -109,6 +109,8 @@ yazipane のコードを変更するエージェント向けの注意点。プ�
   `main.lua` の `switch_pane` が `yazipane_switch` で知らせ、`wezterm.lua` の `user-var-changed` が移動する。
 - yazi（Windows）はプラグインの `Command` で起動したものをジョブに入れ、終わると子孫もすべて終了させる。起動したまま残したいもの
   （`Alt+N` / `Alt+R` の新しいウィンドウ）は、`internal/commands/newwindow.go` のように yazi を親にして起動する。
+- `Alt+T` のターミナル（`main.lua` の `terminal`）も同じ理由で `Command` を使わず、yazi の `shell --block` に任せる（シェルから開いたアプリまで閉じないため）。
+  `shell` は終わったことを知らせないので、最後に作られるファイルを待つ。コマンド行の `%` は yazi が置き換えるので使わない。
 - プラグインから反対ペインへの送信は `main.lua` の `pub()` を使う（相手が未接続・終了済みでもエラーにしない）。`ps.pub_to` を直接呼ばない。
 - yazi 同士の通信（DDS）は、起動中の yazi のどれか 1 つが中継する（普段使いの yazi も含む）。中継役が終了すると、残りがつなぎ直すまでの
   1 秒前後は `pub()` が黙って捨てられる。届かないと困るもの（`yazipane-quit`）は、返事を求めて送り直す（`main.lua` の `quit_both`）。

@@ -110,6 +110,21 @@ try {
     Test-Step 'プレビュー: UTF-16 を表示する' { (wezterm cli --no-auto-start get-text --pane-id $leftPane | Out-String) -match 'ユニコードの表示' }
     Remove-Item -LiteralPath $utf16 -Force
 
+    # Alt+T（ターミナルに切り替え、シェルで移動して戻る。シェルは普段の WezTerm の default_prog）
+    $screen = { wezterm cli --no-auto-start get-text --pane-id $leftPane | Out-String }
+    Send-Emit $left plugin, yazipane, terminal
+    Test-Step 'Alt+T: ターミナルに切り替わる' { (& $screen) -notmatch 'sjis\.txt|a\.txt' -and (& $screen).Trim() }
+    Start-Sleep 2   # シェルの初期化を待つ
+    $cwdFollows = (& $screen) -notmatch 'Microsoft Windows \[Version'   # cmd ではフォルダを引き継がない
+    wezterm cli --no-auto-start send-text --pane-id $leftPane --no-paste "cd sub`r"
+    Start-Sleep 1
+    wezterm cli --no-auto-start send-text --pane-id $leftPane --no-paste "exit`r"
+    if ($cwdFollows) {
+        Test-Step 'Alt+T: exit で戻り、シェルで最後にいたフォルダへ移る' { & $dirsAre (Join-Path $L 'sub') $R }
+        Send-Emit $left cd, $L
+    }
+    Test-Step 'Alt+T: 元のフォルダの一覧に戻る' { (& $dirsAre $L $R) -and (& $screen) -match 'a\.txt' }
+
     # F5 / F6（確認ダイアログを出さない copy-now / move-now を使う）
     Send-Emit $left reveal, (Join-Path $L 'a.txt'); Send-Emit $left plugin, yazipane, copy-now
     Test-Step 'F5: 反対ペインへコピー' { (Test-Path "$R/a.txt") -and (Test-Path "$L/a.txt") }

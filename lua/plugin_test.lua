@@ -983,7 +983,7 @@ test("Alt+H: キー一覧に keymap.toml の yazipane のキーがすべて載�
 	local names = {
 		["<Tab>"] = "Tab", ["i"] = "i", ["<Enter>"] = "Enter", ["<F3>"] = "F3", ["<F5>"] = "F5", ["<F6>"] = "F6", ["<F7>"] = "F7", ["<F8>"] = "F8", ["<A-o>"] = "Alt+O", ["<A-s>"] = "Alt+S", ["<A-i>"] = "Alt+I", ["<A-x>"] = "Alt+X", ["<A-n>"] = "Alt+N",
 		["<A-r>"] = "Alt+R", ["<A-b>"] = "Alt+B", ["<A-d>"] = "Alt+D", ["<A-e>"] = "Alt+E", ["<S-F10>"] = "Shift+F10", ["<C-c>"] = "Ctrl+C", ["<C-v>"] = "Ctrl+V",
-		["<A-p>"] = "Alt+P", ["<A-l>"] = "Alt+L", ["<A-c>"] = "Alt+C", ["<A-h>"] = "Alt+H", ["q"] = "q", ["="] = "=", ["!"] = "!",
+		["<A-p>"] = "Alt+P", ["<A-l>"] = "Alt+L", ["<A-c>"] = "Alt+C", ["<A-h>"] = "Alt+H", ["<A-t>"] = "Alt+T", ["q"] = "q", ["="] = "=", ["!"] = "!",
 	}
 	for on in keymap:gmatch('on%s*=%s*"([^"]+)"') do
 		local name = names[on]
@@ -1007,6 +1007,75 @@ test("Alt+H: キー一覧に keymap.toml の yazipane のキーがすべて載�
 			error("HELP に " .. name .. " がありません")
 		end
 	end
+end)
+
+-- ---- ターミナルへの切り替え ----
+
+--- Alt+T を実行する。last はシェルが最後に書き出したフォルダ（nil なら書き出さない）。実行したコマンド行も返す
+local function open_terminal(shell, last, opts)
+	-- 一時フォルダを作らずに済むよう、STATE_DIR には既存のフォルダ、ペインの識別子には一意な名前を使う
+	local state_dir, id = os.getenv("TEMP"), "test-" .. os.tmpname():gsub("[^%w]", "") .. "-" .. os.time()
+	local base = state_dir .. "\\terminal-" .. id
+	local function write(path, text)
+		local f = assert(io.open(path, "w"))
+		f:write(text)
+		f:close()
+	end
+	opts = opts or {}
+	opts.env = { YAZIPANE_STATE_DIR = state_dir, YAZIPANE_PANE_ID = id, YAZIPANE_SHELL = shell }
+	local sleeps = 0
+	opts.on_sleep = function()
+		sleeps = sleeps + 1
+		if sleeps == 2 then
+			if last then write(base .. ".txt", last) end
+			write(base .. "-done.txt", "")
+		end
+	end
+	local ctx = load(opts)
+	ctx.run("terminal")
+	eq(sleeps, 2, "シェルが終わるまで待つ")
+	for _, suffix in ipairs({ ".txt", "-done.txt" }) do
+		local f = io.open(base .. suffix, "r")
+		if f then f:close() end
+		eq(f, nil, "一時ファイルを残さない: " .. suffix)
+	end
+	local args = ctx.emitted("shell")[1]
+	eq(args.block, true, "画面を譲る")
+	return ctx, args[1]
+end
+
+test("Alt+T: シェルの中で移動していれば、一覧も最後にいたフォルダへ移す", function()
+	local ctx, cmd = open_terminal("nu", "C:\\work\\sub", { cha = function() return { is_dir = true } end })
+	eq(cmd:find('& nu -e "', 1, true) ~= nil, true, "nu に書き出しの設定を渡す: " .. cmd)
+	eq(cmd:find("%", 1, true), nil, "% は yazi が置き換えるので使わない")
+	eq(ctx.emitted("cd")[1][1], "C:\\work\\sub")
+end)
+
+test("Alt+T: 移動していない・書き出しが無い・フォルダが消えたときは一覧を動かさない", function()
+	for _, last in ipairs({ "C:\\work", "", "C:\\gone" }) do
+		local ctx = open_terminal("nu", last, { cha = function() return nil end })
+		eq(#ctx.emitted("cd"), 0, last)
+		eq(#ctx.notes, 0, "通知なし")
+	end
+	eq(#open_terminal("cmd.exe", nil).emitted("cd"), 0, "書き出しなし")
+end)
+
+test("Alt+T: シェルごとのコマンド行", function()
+	local function has(shell, text)
+		local _, cmd = open_terminal(shell)
+		eq(cmd:find(text, 1, true) ~= nil, true, text .. " を含む: " .. cmd)
+	end
+	has("pwsh\t-NoLogo", '& pwsh -NoLogo -NoExit -Command "')
+	has("C:\\Program Files\\PowerShell\\7\\pwsh.exe", '& "C:\\Program Files\\PowerShell\\7\\pwsh.exe" -NoExit -Command "')
+	has("pwsh\t-NoExit\t-File\tC:\\init.ps1", "& pwsh -NoExit -File C:\\init.ps1& ")
+	has("bash.exe\t-l", "& bash.exe -l& ")
+	has("", "& cmd.exe& ")
+end)
+
+test("Alt+T: シェルが見つからなければ知らせる", function()
+	local ctx = open_terminal("nosuch\t-l", "?notfound \r\n")
+	eq(ctx.notes[1], "error:シェルを起動できません: nosuch -l")
+	eq(#ctx.emitted("cd"), 0)
 end)
 
 -- ---- 右クリックメニュー ----

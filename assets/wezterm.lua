@@ -14,7 +14,10 @@ local right_id = os.getenv 'YAZIPANE_RIGHT_ID' or '2'
 -- Windows の WezTerm は起動時にレジストリのユーザー環境変数で自身の環境を上書きするため、
 -- yazipane.exe からは YAZIPANE_CONFIG_HOME という別名で受け取り、ここで YAZI_CONFIG_HOME に詰め替える
 local function pane_env(peer, side, id, zoomed)
+  -- ターミナルへの切り替え（Alt+T）で開くシェル。普段の WezTerm と同じものにする（引数はタブ区切り）
+  local shell = config.default_prog
   return {
+    YAZIPANE_SHELL = shell and #shell > 0 and table.concat(shell, '\t') or '',
     YAZI_CONFIG_HOME = os.getenv 'YAZIPANE_CONFIG_HOME',
     YAZIPANE_USER_CONFIG_HOME = os.getenv 'YAZIPANE_USER_CONFIG_HOME',
     YAZIPANE_EXE = os.getenv 'YAZIPANE_EXE',

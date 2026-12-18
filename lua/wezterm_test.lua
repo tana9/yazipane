@@ -270,6 +270,16 @@ test("起動時: 左右の yazi に互いのクライアント ID と設定の�
 	eq(ctx.maximized, true, "最大化する")
 end)
 
+test("起動時: ターミナルへの切り替えで使うシェルとして、普段の default_prog を渡す", function()
+	local ctx = load()
+	ctx.config.default_prog = { "pwsh", "-NoLogo" }
+	ctx.handlers["gui-startup"]()
+	eq(ctx.spawned.left.set_environment_variables.YAZIPANE_SHELL, "pwsh\t-NoLogo")
+	ctx = load()
+	ctx.handlers["gui-startup"]()
+	eq(ctx.spawned.right.set_environment_variables.YAZIPANE_SHELL, "", "指定なし")
+end)
+
 test("起動時: 前回のウィンドウの位置を復元するときは最大化しない", function()
 	local ctx = load { env = { YAZIPANE_RESTORE_WINDOW = "1" } }
 	ctx.handlers["gui-startup"]()
