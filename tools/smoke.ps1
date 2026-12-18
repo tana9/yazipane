@@ -89,6 +89,16 @@ try {
         (Test-Path -LiteralPath (Join-Path $state "pane-$right.txt"))
     }
 
+    # Shift_JIS のテキストのプレビュー（bat の有無に関係なく文字は読める）
+    $sjis = Join-Path $L 'sjis.txt'
+    [IO.File]::WriteAllBytes($sjis, [Text.CodePagesEncodingProvider]::Instance.GetEncoding(932).GetBytes("日本語の表示`r`n"))
+    $env:WEZTERM_UNIX_SOCKET = Join-Path $env:USERPROFILE ".local\share\wezterm\gui-sock-$wez"
+    $leftPane = (wezterm cli --no-auto-start list --format json | ConvertFrom-Json | Where-Object { $_.cwd -like '*left*' } | Select-Object -First 1).pane_id
+    Test-Step 'プレビュー: テスト用ファイルが表示される' { (wezterm cli --no-auto-start get-text --pane-id $leftPane | Out-String) -match 'sjis\.txt' }
+    Send-Emit $left reveal, $sjis
+    Test-Step 'プレビュー: Shift_JIS を文字化けせずに表示する' { (wezterm cli --no-auto-start get-text --pane-id $leftPane | Out-String) -match '日本語の表示' }
+    Remove-Item -LiteralPath $sjis -Force
+
     # F5 / F6（確認ダイアログを出さない copy-now / move-now を使う）
     Send-Emit $left reveal, (Join-Path $L 'a.txt'); Send-Emit $left plugin, yazipane, copy-now
     Test-Step 'F5: 反対ペインへコピー' { (Test-Path "$R/a.txt") -and (Test-Path "$L/a.txt") }

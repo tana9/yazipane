@@ -95,6 +95,7 @@ $all += Invoke-LuaCheck 'yazi' @(
 $all += Invoke-LuaCheck 'yazi-picker' @('assets/yazi/plugins/yazipane-picker.yazi/main.lua') (Join-Path $yaziTypes 'types.lua') $yaziGlobals
 $all += Invoke-LuaCheck 'yazi-pairs' @('assets/yazi/plugins/yazipane-pairs.yazi/main.lua') (Join-Path $yaziTypes 'types.lua') $yaziGlobals
 $all += Invoke-LuaCheck 'yazi-report' @('assets/yazi/plugins/yazipane-report.yazi/main.lua') (Join-Path $yaziTypes 'types.lua') $yaziGlobals
+$all += Invoke-LuaCheck 'yazi-text' @('assets/yazi/plugins/yazipane-text.yazi/main.lua') (Join-Path $yaziTypes 'types.lua') $yaziGlobals
 $all += Invoke-LuaCheck 'wezterm' @('assets/wezterm.lua') $weztermTypes @()
 
 if ($all.Count -gt 0) {

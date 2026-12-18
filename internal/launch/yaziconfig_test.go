@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -337,6 +338,33 @@ func TestTomlToInt64_整数と範囲内の小数だけを数にする(t *testing
 	}
 }
 
+func TestAddTextPreviewers_普段の設定の後ろに足す(t *testing.T) {
+	for _, tc := range []struct {
+		name, input string
+		want        []string
+	}{
+		{"未設定", "", []string{"yazipane-text", "yazipane-text"}},
+		{"普段の設定を優先", "[plugin]\nprepend_previewers = [{ url = '*.md', run = 'glow' }]\n", []string{"glow", "yazipane-text", "yazipane-text"}},
+		{"一覧全体を指定済み", "[plugin]\npreviewers = [{ url = '*', run = 'mine' }]\n", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := addTextPreviewers(tc.input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plugin := parseTomlTable(t, got)["plugin"].(map[string]any)
+			rules, _ := plugin["prepend_previewers"].([]any)
+			var runs []string
+			for _, r := range rules {
+				runs = append(runs, r.(map[string]any)["run"].(string))
+			}
+			if !slices.Equal(runs, tc.want) {
+				t.Fatalf("got %v, want %v", runs, tc.want)
+			}
+		})
+	}
+}
+
 // fakeAssets は assets/yazi/... の埋め込みファイルを模した一時フォルダを os.DirFS で返す。
 func fakeAssets(t *testing.T) fs.FS {
 	t.Helper()
@@ -350,6 +378,7 @@ func fakeAssets(t *testing.T) fs.FS {
 		"assets/yazi/plugins/yazipane-picker.yazi/main.lua": "-- picker",
 		"assets/yazi/plugins/yazipane-pairs.yazi/main.lua":  "-- pairs",
 		"assets/yazi/plugins/yazipane-report.yazi/main.lua": "-- report",
+		"assets/yazi/plugins/yazipane-text.yazi/main.lua":   "-- text",
 	}
 	for path, content := range files {
 		full := filepath.Join(tmp, filepath.FromSlash(path))

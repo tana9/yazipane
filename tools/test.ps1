@@ -17,6 +17,8 @@ if (Get-Command lua -ErrorAction SilentlyContinue) {
     if ($LASTEXITCODE -ne 0) { $lua = $LASTEXITCODE }
     lua (Join-Path $root 'lua/plugin_test.lua') (Join-Path $root 'assets/yazi/plugins/yazipane.yazi/main.lua')
     if ($LASTEXITCODE -ne 0) { $lua = $LASTEXITCODE }
+    lua (Join-Path $root 'lua/text_test.lua') (Join-Path $root 'assets/yazi/plugins/yazipane-text.yazi/main.lua')
+    if ($LASTEXITCODE -ne 0) { $lua = $LASTEXITCODE }
     lua (Join-Path $root 'lua/wezterm_test.lua') (Join-Path $root 'assets/wezterm.lua')
     if ($LASTEXITCODE -ne 0) { $lua = $LASTEXITCODE }
 } else {

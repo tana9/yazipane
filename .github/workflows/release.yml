@@ -54,6 +54,8 @@ jobs:
         run: |
           lua lua/plugin_test.lua assets/yazi/plugins/yazipane.yazi/main.lua
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          lua lua/text_test.lua assets/yazi/plugins/yazipane-text.yazi/main.lua
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           lua lua/wezterm_test.lua assets/wezterm.lua
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: zip と scoop の定義を作る

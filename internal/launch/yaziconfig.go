@@ -22,7 +22,7 @@ var (
 	passthroughFiles = []string{"vfs.toml", "package.toml"}
 	passthroughDirs  = []string{"flavors"}
 
-	ownPlugins = []string{"yazipane.yazi", "yazipane-picker.yazi", "yazipane-pairs.yazi", "yazipane-report.yazi"}
+	ownPlugins = []string{"yazipane.yazi", "yazipane-picker.yazi", "yazipane-pairs.yazi", "yazipane-report.yazi", "yazipane-text.yazi"}
 )
 
 const generatedHeader = "# yazipane が生成したファイル（普段の設定 + yazipane 用設定）。編集しても次回起動時に上書きされる。\n"
@@ -211,6 +211,10 @@ func mergeTomlFiles(dst, user string, assets fs.FS, warnings *[]string) error {
 			if err != nil {
 				return err
 			}
+			merged, err = addTextPreviewers(merged)
+			if err != nil {
+				return err
+			}
 		}
 		if err := common.WriteIfChanged(filepath.Join(dst, name), []byte(merged)); err != nil {
 			return err
@@ -244,6 +248,42 @@ func addPreviewDefaults(merged, baseDir string) (string, error) {
 	if _, ok := preview["cache_dir"]; !ok && widthOK && heightOK && width > 0 && height > 0 {
 		preview["cache_dir"] = filepath.Join(baseDir, "preview-cache", fmt.Sprintf("%dx%d", width, height))
 	}
+	var buf strings.Builder
+	buf.WriteString(generatedHeader)
+	if err := toml.NewEncoder(&buf).Encode(config); err != nil {
+		return "", err
+	}
+	return buf.String(), nil
+}
+
+// addTextPreviewers は、yazi が既定で code を使う種類のプレビューを、Shift_JIS も読める yazipane-text に割り当てる。
+// 普段の設定のプレビュー（Markdown を glow で表示するなど）を優先するため、prepend_previewers の末尾に足し、
+// 一覧全体（previewers）を自分で決めている場合は何もしない。
+func addTextPreviewers(merged string) (string, error) {
+	var config map[string]any
+	if err := toml.Unmarshal([]byte(merged), &config); err != nil {
+		return "", err
+	}
+	plugin, ok := config["plugin"].(map[string]any)
+	if !ok {
+		if _, exists := config["plugin"]; exists {
+			return merged, nil
+		}
+		plugin = map[string]any{}
+		config["plugin"] = plugin
+	}
+	if _, exists := plugin["previewers"]; exists {
+		return merged, nil
+	}
+	rules, ok := plugin["prepend_previewers"].([]any)
+	if _, exists := plugin["prepend_previewers"]; exists && !ok {
+		return merged, nil
+	}
+	for _, mime := range []string{"text/*", "application/{mbox,javascript,wine-extension-ini}"} {
+		rules = append(rules, map[string]any{"mime": mime, "run": "yazipane-text"})
+	}
+	plugin["prepend_previewers"] = rules
+
 	var buf strings.Builder
 	buf.WriteString(generatedHeader)
 	if err := toml.NewEncoder(&buf).Encode(config); err != nil {

@@ -233,7 +233,7 @@ local BACKGROUND = {
   ['conhost.exe'] = true, ['openconsole.exe'] = true,
   ['fd.exe'] = true, ['rg.exe'] = true, ['zoxide.exe'] = true,
   ['7z.exe'] = true, ['7zz.exe'] = true, ['ffmpeg.exe'] = true, ['ffprobe.exe'] = true, ['magick.exe'] = true,
-  ['pdftoppm.exe'] = true, ['resvg.exe'] = true, ['jq.exe'] = true, ['chafa.exe'] = true,
+  ['pdftoppm.exe'] = true, ['resvg.exe'] = true, ['jq.exe'] = true, ['chafa.exe'] = true, ['bat.exe'] = true,
 }
 -- 前面が yazi 以外になってから 1 画面にするまでの回数（定期的な確認の間隔ごと。一瞬のものを除くため）
 local BUSY_CHECKS = 2

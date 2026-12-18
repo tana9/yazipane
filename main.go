@@ -39,6 +39,7 @@ var pluginCommands = map[string]func([]string) int{
 	"--restart":       commands.Restart,
 	"--pairs":         commands.FolderPairs,
 	"--same-dir":      commands.SameDir,
+	"--decode":        commands.Decode,
 }
 
 func main() {

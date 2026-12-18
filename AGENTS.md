@@ -26,6 +26,7 @@ yazipane のコードを変更するエージェント向けの注意点。プ�
 - Lua のテストの枠組み（`test` / `eq` / `finish`）は `lua/testing.lua`。
 - `main.lua` は `lua/plugin_test.lua` で、yazi の API を偽物に差し替えて操作ごとの動き（呼ぶサブコマンド・emit・通知）を確かめる。操作を足したり変えたりしたらテストも足す。
   - キーを足したら、HELP と keymap.toml がそろっているかのテストのため、テスト内の `names` にもキーの表記を足す。
+- `yazipane-text.yazi`（Shift_JIS のプレビュー）は `lua/text_test.lua` で確かめる。
 - yazi 本体での表示・動作と、`init.lua` / `wezterm.lua` は単体テストできない。変更したら `task smoke` で確かめる。
 - Lua や Go を変更したら `task lint` も通す。
   - Lua は lua-language-server で、yazi / WezTerm の型定義（`tools/lua-check.ps1` でコミットを固定して `.cache/` に取得）を使い、未定義の変数や存在しない API を調べる。
@@ -73,7 +74,7 @@ yazipane のコードを変更するエージェント向けの注意点。プ�
 
 - ユーザーの普段の yazi / WezTerm 設定には書き込まない。生成先は `%LOCALAPPDATA%\yazipane` 以下だけ。
 - `assets/` は exe にそのまま埋め込まれる（`//go:embed`）。改行は LF（`.gitattributes`）。
-- `--context-menu` / `--clipboard` / `--drag` / `--transfer` / `--paste` / `--drives` / `--shares` / `--network` / `--free` / `--restart` は yazi のプラグインから呼ばれ、
+- `--context-menu` / `--clipboard` / `--drag` / `--transfer` / `--paste` / `--drives` / `--shares` / `--network` / `--free` / `--restart` / `--decode` は yazi のプラグインから呼ばれ、
   標準出力（UTF-8）で結果を返す（`main.go` の `pluginCommands` に一覧があり、実装は `internal/commands/`）。
   新しいサブコマンドは `pluginCommands` に 1 行足す。出力の形式や終了コードを変えるときは `main.lua` 側も合わせる。
   エラーは stderr にメッセージだけを書き、終了コードで知らせる。
@@ -115,6 +116,8 @@ yazipane のコードを変更するエージェント向けの注意点。プ�
   `pcall` で項目を読み、読めなければ色なし（`ui.Style()`）にする（例: `yazipane-picker` の `theme()`）。
 - 描画（`ya.sync` の中や部品の `redraw`）で別のプラグインを `require` しない。yazi では失敗し、`yazipane-report` が一覧を出せずに
   代わりの確認の画面になった（偽物の yazi を使うテストでは通ってしまう）。共通にしたい描画の関数は、各プラグインに同じものを置く。
+- テキストのプレビューの割り当て（`text/*` → `yazipane-text`）は `assets/yazi/yazi.toml` ではなく `yaziconfig.go` の `addTextPreviewers` で足す。`prepend_*` の重ね方では
+  yazipane 側が先頭に来て、普段の設定の `*.md` などのプレビューを隠してしまうため。`code` は元のファイルを直接読むので、変換後の一時ファイルを渡す方法は使えない（別ファイルの結果として捨てられる）。
 - 独自の一覧などの画面は、自前の色を決めずにテーマの対応する項目（選択の一覧なら `[pick]`、キー候補なら `[which]`）を使う。
 - `Shift+F10` の右クリックメニューをカーソル位置のファイルの上に出す仕組み:
   - `wezterm.lua` が定期的な確認（`check`）のたびに、各ペインの画面上の位置（セルの大きさ・左上の余白込み）を
