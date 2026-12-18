@@ -22,19 +22,21 @@ func testQueryInterface(self unsafe.Pointer, iid *windows.GUID, out *unsafe.Poin
 
 func TestComSession_同じスレッドで重ねて初期化しても成功する(t *testing.T) {
 	done := make(chan error, 1)
+	// 結果は後始末まで済ませてから送る（COM の停止中に次のテストが COM を使うと落ちるため。testutil.StaRun を参照）
 	go func() {
-		end, err := ComSession()
-		if err != nil {
-			done <- err
-			return
-		}
-		defer end()
-		// 2 回目は S_FALSE（初期化済み）になる。x/sys/windows はこれを error で返すが、成功として扱う
-		inner, err := ComSession()
-		if err == nil {
-			inner()
-		}
-		done <- err
+		done <- func() error {
+			end, err := ComSession()
+			if err != nil {
+				return err
+			}
+			defer end()
+			// 2 回目は S_FALSE（初期化済み）になる。x/sys/windows はこれを error で返すが、成功として扱う
+			inner, err := ComSession()
+			if err == nil {
+				inner()
+			}
+			return err
+		}()
 	}()
 	if err := <-done; err != nil {
 		t.Fatal(err)
