@@ -1,4 +1,4 @@
--- yazipane-text（Shift_JIS のプレビュー）のテスト。yazi の API を偽物に差し替える。
+-- yazipane-text（UTF-8 以外のテキストのプレビュー）のテスト。yazi の API を偽物に差し替える。
 local PLUGIN = assert(arg[1], "yazipane-text.yazi/main.lua のパスを指定してください")
 local T = dofile((arg[0]:match("^(.*)[/\\]") or ".") .. "/testing.lua")("Lua（テキストのプレビュー）")
 local test, eq = T.test, T.eq
@@ -101,6 +101,14 @@ test("Shift_JIS は変換して bat で色を付ける", function()
 	eq(ctx.shown, "色:日本|2")
 	eq(ctx.ansi, true)
 	eq(ctx.code, 0)
+end)
+
+test("UTF-16 は BOM で見分けて変換する", function()
+	for _, data in ipairs { "\xff\xfea\0", "\xfe\xff\0a" } do
+		local ctx = peek { data = data, decoded = "a\n" }
+		eq(ctx.shown, "色:a")
+		eq(ctx.code, 0)
+	end
 end)
 
 test("bat が無い・失敗したら色なしで表示する", function()

@@ -1,7 +1,7 @@
 # AGENTS.md
 
 yazipane のコードを変更するエージェント向けの注意点。プロジェクトの目的・使い方・仕組みは README.md を参照（ここには README に無い制約だけを書く）。
-今後の改善候補は TODO.md にある。調査済みの実装方針は `docs/` に置く（実装したら内容が仕組みの説明として
+今後の改善候補は TODO.md にある（git の管理外。無い環境もあり、ワークツリーからは元のチェックアウトのものを見る）。調査済みの実装方針は `docs/` に置く（実装したら内容が仕組みの説明として
 ここや README に移っていないか確かめ、古いままなら消す）。
 
 ## ビルド・テスト
@@ -26,7 +26,7 @@ yazipane のコードを変更するエージェント向けの注意点。プ�
 - Lua のテストの枠組み（`test` / `eq` / `finish`）は `lua/testing.lua`。
 - `main.lua` は `lua/plugin_test.lua` で、yazi の API を偽物に差し替えて操作ごとの動き（呼ぶサブコマンド・emit・通知）を確かめる。操作を足したり変えたりしたらテストも足す。
   - キーを足したら、HELP と keymap.toml がそろっているかのテストのため、テスト内の `names` にもキーの表記を足す。
-- `yazipane-text.yazi`（Shift_JIS のプレビュー）は `lua/text_test.lua` で確かめる。
+- `yazipane-text.yazi`（UTF-8 以外のテキストのプレビュー）は `lua/text_test.lua` で確かめる。
 - yazi 本体での表示・動作と、`init.lua` / `wezterm.lua` は単体テストできない。変更したら `task smoke` で確かめる。
 - Lua や Go を変更したら `task lint` も通す。
   - Lua は lua-language-server で、yazi / WezTerm の型定義（`tools/lua-check.ps1` でコミットを固定して `.cache/` に取得）を使い、未定義の変数や存在しない API を調べる。

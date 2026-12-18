@@ -61,6 +61,8 @@ jobs:
       - name: Lua のテスト
         shell: pwsh
         run: |
+          lua lua/init_test.lua assets/yazi/init.lua
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           lua lua/plugin_test.lua assets/yazi/plugins/yazipane.yazi/main.lua
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           lua lua/text_test.lua assets/yazi/plugins/yazipane-text.yazi/main.lua

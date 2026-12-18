@@ -4,7 +4,7 @@
 # - yazipane の設定・状態・ログはテスト専用フォルダに生成し、最後に片付ける。yazi 本体のログは通常の保存先を使う。
 # - マウス / キー操作が必要なもの（右クリックメニュー、ドラッグ、Ctrl+Shift+Z のキー自体）は対象外。
 
-#   -Exe: 試す yazipane.exe（既定は bin/yazipane.exe。カバレッジを測るときは Debug のビルドを渡す: tools/coverage-smoke.ps1）
+#   -Exe: 試す yazipane.exe（既定は bin/yazipane.exe。カバレッジを測るときは Debug のビルドを渡す: tools/coverage.ps1 -Smoke）
 param([string]$Exe)
 
 $ErrorActionPreference = 'Stop'
@@ -98,6 +98,12 @@ try {
     Send-Emit $left reveal, $sjis
     Test-Step 'プレビュー: Shift_JIS を文字化けせずに表示する' { (wezterm cli --no-auto-start get-text --pane-id $leftPane | Out-String) -match '日本語の表示' }
     Remove-Item -LiteralPath $sjis -Force
+    $utf16 = Join-Path $L 'utf16.txt'
+    [IO.File]::WriteAllText($utf16, "ユニコードの表示`r`n", [Text.Encoding]::Unicode)
+    Test-Step 'プレビュー: UTF-16 のファイルが表示される' { (wezterm cli --no-auto-start get-text --pane-id $leftPane | Out-String) -match 'utf16\.txt' }
+    Send-Emit $left reveal, $utf16
+    Test-Step 'プレビュー: UTF-16 を表示する' { (wezterm cli --no-auto-start get-text --pane-id $leftPane | Out-String) -match 'ユニコードの表示' }
+    Remove-Item -LiteralPath $utf16 -Force
 
     # F5 / F6（確認ダイアログを出さない copy-now / move-now を使う）
     Send-Emit $left reveal, (Join-Path $L 'a.txt'); Send-Emit $left plugin, yazipane, copy-now

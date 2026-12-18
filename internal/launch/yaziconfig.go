@@ -256,7 +256,7 @@ func addPreviewDefaults(merged, baseDir string) (string, error) {
 	return buf.String(), nil
 }
 
-// addTextPreviewers は、yazi が既定で code を使う種類のプレビューを、Shift_JIS も読める yazipane-text に割り当てる。
+// addTextPreviewers は、yazi が既定で code を使う種類のプレビューを、Shift_JIS なども読める yazipane-text に割り当てる。
 // 普段の設定のプレビュー（Markdown を glow で表示するなど）を優先するため、prepend_previewers の末尾に足し、
 // 一覧全体（previewers）を自分で決めている場合は何もしない。
 func addTextPreviewers(merged string) (string, error) {

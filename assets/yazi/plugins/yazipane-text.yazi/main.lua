@@ -1,4 +1,4 @@
---- yazipane-text: Shift_JIS のテキストも文字化けさせずにプレビューする。
+--- yazipane-text: Shift_JIS / EUC-JP / UTF-16 のテキストも文字化けさせずにプレビューする。
 --- yazi の既定の表示（code）は UTF-8 しか読めないため、UTF-8 でないものだけを yazipane.exe --decode で変換する。
 --- bat があれば色を付ける。変換できないものは code に任せる。
 
@@ -25,6 +25,9 @@ local function needs_decode(path)
 	ya.drop(fd)
 
 	local head = table.concat(parts)
+	-- UTF-16 は NUL を含むので、バイナリかどうかより先に BOM で見分ける
+	local bom = head:sub(1, 2)
+	if bom == "\xff\xfe" or bom == "\xfe\xff" then return true end
 	if head:find("\0", 1, true) then return false end
 	local ok, pos = utf8.len(head)
 	-- 範囲の終わりで切れた文字は、壊れているとはみなさない

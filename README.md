@@ -7,7 +7,7 @@ WezTerm 上で [yazi](https://github.com/sxyazi/yazi) を左右 2 画面に並�
 - [WezTerm](https://wezterm.org/)（`wezterm-gui.exe` が PATH 上にあること）
 - [yazi](https://yazi-rs.github.io/)（`yazi.exe` が PATH 上にあること）
 - [zenhan](https://github.com/iuchim/zenhan)（IME を自動でオフにする場合。`scoop install zenhan` で導入し、`zenhan.exe` に PATH を通す）
-- [bat](https://github.com/sharkdp/bat)（任意。Shift_JIS のテキストのプレビューに色を付ける場合。`scoop install bat`）
+- [bat](https://github.com/sharkdp/bat)（任意。Shift_JIS など UTF-8 以外のテキストのプレビューに色を付ける場合。`scoop install bat`）
 
 動作を確認した組み合わせは Windows 上の yazi `26.9.1` と WezTerm `20240203-110809-5046fc22`。ほかの版では yazi の内部 UI や WezTerm の動作が異なる場合がある。
 Windows API の定義に使う go-win32api は 64-bit のみを公式のサポート・テスト対象としている。
@@ -141,8 +141,8 @@ yazipane --unregister    # 上で追加したメニューを消す
 - 1 画面のときも反対ペインは裏で動いているので、F5 / F6 で見えていない反対ペインへコピー / 移動できる。
 - `F3` は yazi のプレビュー領域を拡大し、WezTerm のペインも最大化する。もう一度押すと、直前の列の比率と 1 画面 / 2 画面の状態に戻る。
 - 画像プレビューの上限は、普段の yazi 設定で未指定なら幅 3840・高さ 2160 ピクセルにする。指定済みの `preview.max_width` / `max_height` は尊重する。上限を上げるとキャッシュ容量や処理時間が増える。未指定の `preview.cache_dir` は、低解像度の既存キャッシュを使わないよう yazipane 内で上限ごとに分ける。保存先を指定した場合は既存キャッシュが使われるため、必要に応じて yazi のキャッシュを消す。
-- Shift_JIS のテキストも文字化けせずにプレビューできる。[bat](https://github.com/sharkdp/bat) があれば色も付く（無ければ色なし）。変換する分、UTF-8 のファイルより表示が少し遅れる。
-  - 文字コードは先頭の 256 KB で判断する。EUC-JP には対応せず、文字化けしたままになる。
+- Shift_JIS / EUC-JP / UTF-16（BOM 付き）のテキストも文字化けせずにプレビューできる。[bat](https://github.com/sharkdp/bat) があれば色も付く（無ければ色なし）。変換する分、UTF-8 のファイルより表示が少し遅れる。
+  - 文字コードは先頭の 256 KB で判断する。BOM の無い UTF-16 には対応しない。半角カナだけ、または漢字だけの短いファイルでは、Shift_JIS と EUC-JP を取り違えることがある。
   - 普段の `yazi.toml` の `prepend_previewers` に書いたプレビューを優先する。`previewers` で一覧全体を置き換えている場合は、この機能は働かない（使うには `{ mime = "text/*", run = "yazipane-text" }` を足す）。
 
 ### 2 画面の連携（yazipane プラグイン）
@@ -296,7 +296,7 @@ WezTerm 側のキー（`Ctrl+Tab` など）は yazi のヘルプには表示さ�
     ランチャーからは `YAZIPANE_CONFIG_HOME` という別名で渡し、`wezterm.lua` で詰め替えている。
 - 2 つの yazi はプラグイン `yazipane.yazi` が DDS（`ps.pub_to` / `ps.sub_remote`）で互いのカレントディレクトリを通知し合う。
   候補一覧は `yazipane-picker.yazi`、フォルダの組の操作は `yazipane-pairs.yazi`、比較一覧は `yazipane-report.yazi` に分ける。
-  テキストのプレビューは `yazipane-text.yazi` が受け持ち、UTF-8 なら yazi の既定の表示（`code`）に任せ、Shift_JIS なら `yazipane.exe --decode` で UTF-8 に変換して表示する。
+  テキストのプレビューは `yazipane-text.yazi` が受け持ち、UTF-8 なら yazi の既定の表示（`code`）に任せ、Shift_JIS / EUC-JP / UTF-16 なら `yazipane.exe --decode` で UTF-8 に変換して表示する。
   反対ペインへのコピー/移動は、相手のディレクトリを問い合わせてから `yazipane.exe --transfer` が
   Windows のファイル操作（`IFileOperation`、go-win32api の型付き API）で行う。相手から応答がなければ操作を中止する。`Ctrl+V` の貼り付け（`--paste`）も同じ。
   問い合わせごとの識別子で応答を照合し、以前の通知を転送先に使わない。
