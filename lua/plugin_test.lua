@@ -26,6 +26,10 @@ local function load(opts)
 		emit = function(name, args) ctx.emits[#ctx.emits + 1] = { name = name, args = args } end,
 		sleep = function()
 			if opts.on_sleep then opts.on_sleep(ctx) end
+			if ctx.remote["yazipane-quit-accepted"] and #ctx.pubs > 0 and ctx.pubs[#ctx.pubs].kind == "yazipane-quit"
+				and not opts.no_peer_response then
+				ctx.remote["yazipane-quit-accepted"](true)
+			end
 			if ctx.state.peer_cwd and ctx.remote["yazipane-response"] and not opts.no_peer_response then
 				ctx.remote["yazipane-response"]({ id = ctx.state.peer_request, cwd = ctx.state.peer_cwd })
 			end
@@ -1254,14 +1258,50 @@ test("反対ペインから届いた cd / 終了に従う", function()
 	local ctx = yazipane()
 	ctx.remote["yazipane-cd"]("C:\\there")
 	ctx.remote["yazipane-quit"]()
+	ctx.remote["yazipane-quit"]()
 	eq(ctx.emitted("cd")[1][1], "C:\\there", "移動先")
+	eq(#pubs(ctx, "yazipane-quit-accepted"), 2, "送り直しにも返事をする")
+	local function requested()
+		local n = 0
+		for _, args in ipairs(ctx.emitted("plugin")) do if args[2] == "quit-by-peer" then n = n + 1 end end
+		return n
+	end
+	eq(requested(), 1, "終了は 1 回だけ")
+	ctx.run("quit-by-peer")
 	eq(#ctx.emitted("quit"), 1, "quit")
+	ctx.remote["yazipane-quit"]()
+	eq(requested(), 2, "終了の確認を取り消した後でも、もう一度終了できる")
 end)
 
 test("q: 反対ペインにも終了を伝える", function()
 	local ctx = yazipane()
 	ctx.run("quit")
 	eq(#pubs(ctx, "yazipane-quit"), 1, "終了の通知")
+end)
+
+test("q: 反対ペインに届くまで送り直してから終了する", function()
+	local ctx
+	ctx = yazipane { no_peer_response = true, send = function(c, _, kind)
+		-- 2 回目までは届かない（yazi 同士の通信をつなぎ直している間）
+		if kind == "yazipane-quit" and #pubs(c, kind) == 3 then c.remote["yazipane-quit-accepted"](true) end
+	end }
+	ctx.run("quit")
+	eq(#pubs(ctx, "yazipane-quit"), 3, "送った回数")
+	eq(#ctx.emitted("quit"), 1, "quit")
+end)
+
+test("q: 反対ペインの返事が無くても終了する", function()
+	local ctx = yazipane { no_peer_response = true }
+	ctx.run("quit")
+	eq(#ctx.emitted("quit"), 1, "quit")
+end)
+
+test("q: 反対ペインの無い yazi は待たずに終了する", function()
+	local slept = 0
+	local ctx = load { env = {}, on_sleep = function() slept = slept + 1 end }
+	ctx.run("quit")
+	eq(#ctx.emitted("quit"), 1, "quit")
+	eq(slept, 0)
 end)
 
 -- ---- 列の表示 ----

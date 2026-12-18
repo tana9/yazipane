@@ -110,6 +110,8 @@ yazipane のコードを変更するエージェント向けの注意点。プ�
 - yazi（Windows）はプラグインの `Command` で起動したものをジョブに入れ、終わると子孫もすべて終了させる。起動したまま残したいもの
   （`Alt+N` / `Alt+R` の新しいウィンドウ）は、`internal/commands/newwindow.go` のように yazi を親にして起動する。
 - プラグインから反対ペインへの送信は `main.lua` の `pub()` を使う（相手が未接続・終了済みでもエラーにしない）。`ps.pub_to` を直接呼ばない。
+- yazi 同士の通信（DDS）は、起動中の yazi のどれか 1 つが中継する（普段使いの yazi も含む）。中継役が終了すると、残りがつなぎ直すまでの
+  1 秒前後は `pub()` が黙って捨てられる。届かないと困るもの（`yazipane-quit`）は、返事を求めて送り直す（`main.lua` の `quit_both`）。
 - `init.lua` は yazi の内部フィールド（`Current` の `_area` / `_folder.window`）に依存している。読めない場合は yazi の既定の動作に戻す作りを保つ。
 - Shell の UI オブジェクト（右クリックメニュー / IDataObject）は 1 つのフォルダの中身にしか作れない（`interop.ParseShellItems`）。
 - yazi のテーマ `th` の各部（`th.which`、`th.pick` など）は Lua の table ではなく userdata のことがある。`type(...) == "table"` で判定せず、

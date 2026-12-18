@@ -316,12 +316,6 @@ local request_peer_reveal = ya.sync(function(state, cwd, path)
 end)
 local get_reveal_response = ya.sync(function(state) return state.reveal_response end)
 
--- 片方だけ終了すると半分の画面が残るので、反対ペインにも終了を伝えてから自分も終了する
-local quit_both = ya.sync(function()
-	pub("yazipane-quit", true)
-	ya.emit("quit", {})
-end)
-
 -- ==== 3. cd のたびの処理 ====
 
 local plugin_state -- setup で受け取るプラグインの状態（sync context から使う）
@@ -610,6 +604,39 @@ local function wait_peer(get)
 		end
 	end
 	return nil
+end
+
+local send_quit = ya.sync(function() pub("yazipane-quit", true) end)
+local is_quit_accepted = ya.sync(function(state) return state.quit_accepted end)
+-- 実行中のタスクがあると yazi が終了を確認し、取り消せる。もう一度終了できるよう、覚えたことを消す
+local reset_quit = ya.sync(function(state) state.quit_accepted, state.quitting = nil, nil end)
+
+--- 片方だけ終了すると半分の画面が残るので、反対ペインにも終了を伝えてから自分も終了する（q / Alt+R）。
+--- yazi 同士の通信は 1 つの yazi が中継していて、それが終了すると（Alt+R の直後など）、残りがつなぎ直すまでの
+--- 1 秒前後は送ったものが黙って捨てられる。返事が来るまで送り直し、来なければ相手はいないとみなす。
+local QUIT_WAIT, QUIT_RESEND = 3, 0.25
+local function quit_both()
+	if PEER then
+		reset_quit()
+		local resend = math.ceil(QUIT_RESEND / PEER_POLL)
+		for i = 0, math.ceil(QUIT_WAIT / PEER_POLL) - 1 do
+			if i % resend == 0 then
+				send_quit()
+			end
+			ya.sleep(PEER_POLL)
+			if is_quit_accepted() then
+				break
+			end
+		end
+	end
+	ya.emit("quit", {})
+end
+
+--- 反対ペインから終了を伝えられたとき。このペインが中継役だと、すぐ終了すると返事が届かないので少し待つ。
+local function quit_by_peer()
+	ya.sleep(0.1)
+	reset_quit()
+	ya.emit("quit", {})
 end
 
 -- 相手のカレントディレクトリを取得する。
@@ -1373,7 +1400,14 @@ function M:setup()
 		if type(response) == "table" and response.id == state.reveal_request and type(response.ok) == "boolean" then state.reveal_response = response.ok end
 	end)
 	ps.sub_remote("yazipane-preview", function(hide) apply_remote_preview(state, hide) end)
-	ps.sub_remote("yazipane-quit", function() ya.emit("quit", {}) end)
+	ps.sub_remote("yazipane-quit", function()
+		pub("yazipane-quit-accepted", true)
+		-- 送り直しが届いても、終了は 1 回だけ
+		if state.quitting then return end
+		state.quitting = true
+		ya.emit("plugin", { "yazipane", "quit-by-peer" })
+	end)
+	ps.sub_remote("yazipane-quit-accepted", function() state.quit_accepted = true end)
 
 	ps.sub("cd", on_cd)
 	pcall(ps.sub, "tab", on_cd)
@@ -1406,6 +1440,7 @@ local ACTIONS = {
 	free = refresh_free,
 	help = show_help,
 	quit = quit_both,
+	["quit-by-peer"] = quit_by_peer,
 	preview = toggle_preview,
 	["preview-max"] = ya.sync(function(state) apply_max_preview(state, not state.full_preview) end),
 	["preview-max-on"] = function() set_max_preview(true) end,

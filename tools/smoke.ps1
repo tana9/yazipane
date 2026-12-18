@@ -43,7 +43,12 @@ function Test-Step([string]$name, [scriptblock]$condition, [double]$timeout = 30
 }
 
 function Send-Emit([uint64]$id, [string[]]$action) {
-    & ya emit-to $id @action
+    # 別の yazi が終了した直後は、残った yazi が通信をつなぎ直すまで送れない。送れなかったときだけやり直す
+    for ($try = 1; $try -le 20; $try++) {
+        & ya emit-to $id @action
+        if ($LASTEXITCODE -eq 0) { return }
+        Start-Sleep -Milliseconds 250
+    }
     if ($LASTEXITCODE -ne 0) { throw "ya emit-to $id $action に失敗しました" }
 }
 
