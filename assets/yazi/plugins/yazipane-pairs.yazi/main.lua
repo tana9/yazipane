@@ -1,4 +1,15 @@
 -- 名前付きの組の保存 / 復元 / 削除。
+
+--- yazipane.exe --pairs list の出力（1 行に「名前\t左\t右」）を読む
+local function parse_pairs(out)
+	local list = {}
+	for line in out:gmatch("[^\r\n]+") do
+		local name, left, right = line:match("^([^\t]+)\t([^\t]+)\t([^\t]+)$")
+		if name then list[#list + 1] = { name = name, left = left, right = right } end
+	end
+	return list
+end
+
 local function run(deps)
 	local require_exe, choose_candidates, run_exe = deps.require_exe, deps.choose, deps.run_exe
 	local notify, failure, peer_dest = deps.notify, deps.failure, deps.peer_dest
@@ -16,11 +27,7 @@ local function run(deps)
 	if code ~= 0 then return notify("保存した組を読めません: " .. failure(code, out, err), "error") end
 	-- 一覧は出せたが、読めずに除いた組のファイルがある（標準エラー出力にその説明が来る）
 	if err and err ~= "" then notify(err, "warn", 8) end
-	local pairs = {}
-	for line in out:gmatch("[^\r\n]+") do
-		local name, left, right = line:match("^([^\t]+)\t([^\t]+)\t([^\t]+)$")
-		if name then pairs[#pairs + 1] = { name = name, left = left, right = right } end
-	end
+	local pairs = parse_pairs(out)
 	if mode == 1 then
 		local peer = peer_dest(true)
 		if not peer then return end
@@ -43,11 +50,10 @@ local function run(deps)
 	if mode == 4 then
 		local query, event = ya.input { title = "組の名前で絞り込み", pos = { "center", w = 50 } }
 		if event ~= 1 or not query then return end
-		local filtered = {}
-		for _, pair in ipairs(pairs) do
-			if pair.name:lower():find(query:lower(), 1, true) then filtered[#filtered + 1] = pair end
-		end
-		pairs = filtered
+		-- Lua の lower() は全角の英字などを小文字にしないので、yazipane.exe に絞り込ませる
+		local filtered, matched, reason = run_exe({ "--pairs", "list", query })
+		if filtered ~= 0 then return notify("組を絞り込めません: " .. failure(filtered, matched, reason), "error") end
+		pairs = parse_pairs(matched)
 		if #pairs == 0 then return notify("該当するフォルダの組はありません", "warn") end
 	end
 	local chars = "abcdefghijklmnopqrstuvwxyz0123456789"

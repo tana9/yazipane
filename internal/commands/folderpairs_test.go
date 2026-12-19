@@ -295,3 +295,12 @@ func TestFolderPairs_上限を超える新規保存は失敗し既存の上書�
 		t.Fatalf("got %d pairs, err %v", len(pairs), err)
 	}
 }
+
+func TestFilterPairs_大文字小文字と全角英字を区別せず部分一致で選ぶ(t *testing.T) {
+	for query, want := range map[string]int{"work": 2, "ＷＯＲＫ": 1, "仕事": 1, "": 3, "無い": 0} {
+		pairs := []Pair{{Name: "Work A"}, {Name: "仕事ｗｏｒｋ"}, {Name: "homework"}}
+		if got := filterPairs(pairs, query); len(got) != want {
+			t.Errorf("%q: %v", query, got)
+		}
+	}
+}

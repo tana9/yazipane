@@ -35,7 +35,7 @@ func FolderPairs(args []string) int {
 	dir := filepath.Join(root, "pairs")
 
 	switch {
-	case len(args) == 1 && (args[0] == "list" || args[0] == "list-recent"):
+	case len(args) == 1 && (args[0] == "list" || args[0] == "list-recent"), len(args) == 2 && args[0] == "list":
 		pairs, skipped, err := readPairs(dir)
 		if err != nil {
 			return writeCommandErr(err)
@@ -46,6 +46,9 @@ func FolderPairs(args []string) int {
 		}
 		if args[0] == "list-recent" {
 			sortRecentPairs(dir, pairs)
+		}
+		if len(args) == 2 {
+			pairs = filterPairs(pairs, args[1])
 		}
 		for _, p := range pairs {
 			fmt.Fprintf(os.Stdout, "%s\t%s\t%s\n", p.Name, p.Left, p.Right)
@@ -78,8 +81,16 @@ func FolderPairs(args []string) int {
 		}
 		return 0
 	default:
-		return writeCommandErr(common.Errorf("使い方: --pairs list | list-recent | exists <名前> | save <名前> <左> <右> | delete <名前> | used <名前>"))
+		return writeCommandErr(common.Errorf("使い方: --pairs list [<名前の一部>] | list-recent | exists <名前> | save <名前> <左> <右> | delete <名前> | used <名前>"))
 	}
+}
+
+// filterPairs は名前に query を含む組を返す。保存するときと同じく、大文字・小文字（全角の英字なども）は区別しない。
+func filterPairs(pairs []Pair, query string) []Pair {
+	query = strings.ToLower(query)
+	return slices.DeleteFunc(pairs, func(p Pair) bool {
+		return !strings.Contains(strings.ToLower(p.Name), query)
+	})
 }
 
 // sortRecentPairs は使った時刻が新しい順にする。同時刻・未使用は名前順のまま。

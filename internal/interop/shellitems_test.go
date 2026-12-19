@@ -3,7 +3,12 @@ package interop_test
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+	"unsafe"
+
+	"github.com/zzl/go-win32api/v2/win32"
+	"golang.org/x/sys/windows"
 
 	"github.com/tana9/yazipane/internal/interop"
 	"github.com/tana9/yazipane/internal/testutil"
@@ -94,5 +99,53 @@ func TestShellItems_解決できないパスはエラー(t *testing.T) {
 func TestShellItems_パスが無ければエラー(t *testing.T) {
 	if _, err := parse(); err == nil {
 		t.Error("expected error")
+	}
+}
+
+func TestShellItems_ほかのアプリへ渡すデータに正しいパスが入る(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "dir")
+	var want []string
+	for _, name := range []string{"a.txt", "日本語 ％ & ;,=.txt", "%TEMP%.txt", ".hidden"} {
+		want = append(want, writeTestFile(t, filepath.Join(dir, name), "x"))
+	}
+	got, err := testutil.StaRun(func() ([]string, error) {
+		items, err := interop.ParseShellItems(want)
+		if err != nil {
+			return nil, err
+		}
+		defer items.Dispose()
+		data, err := items.GetUIObject(0, interop.GUID("{0000010E-0000-0000-C000-000000000046}"))
+		if err != nil {
+			return nil, err
+		}
+		defer interop.Release(data)
+		var array *win32.IShellItemArray
+		hr := win32.SHCreateShellItemArrayFromDataObject((*win32.IDataObject)(data), &win32.IID_IShellItemArray, unsafe.Pointer(&array))
+		if err := interop.Check(int32(hr)); err != nil {
+			return nil, err
+		}
+		defer array.Release()
+		var count uint32
+		array.GetCount(&count)
+		var names []string
+		for i := range count {
+			var item *win32.IShellItem
+			array.GetItemAt(i, &item)
+			var name win32.PWSTR
+			item.GetDisplayName(win32.SIGDN_PARENTRELATIVEPARSING, &name)
+			names = append(names, windows.UTF16PtrToString(name))
+			windows.CoTaskMemFree(unsafe.Pointer(name))
+			item.Release()
+		}
+		return names, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range want {
+		want[i] = filepath.Base(want[i])
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }

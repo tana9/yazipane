@@ -59,18 +59,10 @@ jobs:
           if ($actual -ne $sha256) { throw "lua-language-server の zip のハッシュが一致しません: $actual" }
           Expand-Archive $zip $dir
           (Join-Path $dir 'bin') | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-      - name: Go のテスト
-        run: go test ./...
-      - name: Lua のテスト
+      - name: テスト（Go と Lua）
         shell: pwsh
         run: |
-          lua lua/init_test.lua assets/yazi/init.lua
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          lua lua/plugin_test.lua assets/yazi/plugins/yazipane.yazi/main.lua
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          lua lua/text_test.lua assets/yazi/plugins/yazipane-text.yazi/main.lua
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          lua lua/wezterm_test.lua assets/wezterm.lua
+          ./tools/test.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Go の書式
         shell: pwsh

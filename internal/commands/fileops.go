@@ -379,8 +379,10 @@ func prepareFileOperation(owner uintptr, dst string, sources []string, move bool
 	if err != nil {
 		return fail(err)
 	}
+	resolver := shellItemResolver{}
+	defer resolver.release()
 	for _, s := range sources {
-		item, err := shellItem(s)
+		item, err := resolver.resolve(s)
 		if err != nil {
 			return fail(err)
 		}
@@ -460,4 +462,40 @@ func shellItem(path string) (*win32.IShellItem, error) {
 		return nil, fmt.Errorf("パスを解決できません: %s (0x%08X)", path, uint32(hr))
 	}
 	return item, nil
+}
+
+// shellItemResolver は、同じフォルダの項目をまとめて IShellItem にする。フォルダのパス → その IShellItem。
+// 1 件ずつフルパスで解決するとドライブからたどり直し、1 件に数ミリ秒かかる（数百件で数秒）ので、親フォルダを使い回す。
+type shellItemResolver map[string]*win32.IShellItem
+
+func (r shellItemResolver) resolve(path string) (*win32.IShellItem, error) {
+	dir := filepath.Dir(path)
+	if dir == path {
+		return shellItem(path) // ドライブの直下など、親が無いもの
+	}
+	parent, ok := r[dir]
+	if !ok {
+		// 失敗しても nil のまま覚え、フルパスでの解決に任せる
+		parent, _ = shellItem(dir)
+		r[dir] = parent
+	}
+	if parent != nil {
+		name, err := windows.UTF16PtrFromString(filepath.Base(path))
+		if err != nil {
+			return nil, err
+		}
+		var item *win32.IShellItem
+		if hr := win32.SHCreateItemFromRelativeName(parent, name, nil, &win32.IID_IShellItem, unsafe.Pointer(&item)); int32(hr) >= 0 {
+			return item, nil
+		}
+	}
+	return shellItem(path)
+}
+
+func (r shellItemResolver) release() {
+	for _, parent := range r {
+		if parent != nil {
+			parent.Release()
+		}
+	}
 }

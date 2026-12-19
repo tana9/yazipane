@@ -55,6 +55,15 @@ func ParseShellItems(paths []string) (*ShellItems, error) {
 			continue
 		}
 
+		// 2 件目からは、開いてある親フォルダから探す（フルパスではドライブからたどり直し、1 件に数ミリ秒かかる）
+		if items.folder != nil {
+			if child, ok := parseChild(items.folder, filepath.Base(full)); ok {
+				items.pidls = append(items.pidls, child)
+				items.children = append(items.children, child)
+				continue
+			}
+		}
+
 		pidl, hr := SHParseDisplayName(full)
 		if hr < 0 {
 			items.Dispose()
@@ -75,6 +84,17 @@ func ParseShellItems(paths []string) (*ShellItems, error) {
 		}
 	}
 	return items, nil
+}
+
+// parseChild は folder の直下の name を、folder から見た PIDL にする。呼び出し側で CoTaskMemFree する。
+func parseChild(folder unsafe.Pointer, name string) (uintptr, bool) {
+	p, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return 0, false
+	}
+	var pidl *win32.ITEMIDLIST
+	hr := (*win32.IShellFolder)(folder).ParseDisplayName(0, nil, p, nil, &pidl, nil)
+	return uintptr(unsafe.Pointer(pidl)), int32(hr) >= 0 && pidl != nil
 }
 
 // GetUIObject は IShellFolder::GetUIObjectOf（vtable[10]）で IContextMenu / IDataObject などを作る。

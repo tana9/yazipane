@@ -4,8 +4,10 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"github.com/tana9/yazipane/internal/testutil"
 )
@@ -388,5 +390,47 @@ func TestFileOps_開始前の失敗は未処理として返す(t *testing.T) {
 	_, items := executeDetailed(false, f.pathOf("missing"), []string{a}, fileOpsQuiet)
 	if len(items) != 1 || items[0] != (operationItem{a, "pending"}) {
 		t.Fatalf("items = %+v", items)
+	}
+}
+
+func TestShellItemResolver_複数のフォルダの項目を正しいパスに解決する(t *testing.T) {
+	tmp := normalizeForSink(t.TempDir())
+	paths := []string{filepath.VolumeName(tmp) + `\`}
+	for _, name := range []string{`a\1.txt`, `a\日本語 ％ & ;,=.txt`, `a\%TEMP%.txt`, `a\.hidden`, `a\sub.dir`, `b\1.txt`, `b\[x] #1.txt`} {
+		p := filepath.Join(tmp, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o777); err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasSuffix(name, ".dir") {
+			if err := os.Mkdir(p, 0o777); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := os.WriteFile(p, nil, 0o666); err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, p)
+	}
+	got, err := testutil.StaRun(func() ([]string, error) {
+		resolver := shellItemResolver{}
+		defer resolver.release()
+		var got []string
+		for _, p := range paths {
+			item, err := resolver.resolve(p)
+			if err != nil {
+				return nil, err
+			}
+			got = append(got, itemPath(unsafe.Pointer(item)))
+			item.Release()
+		}
+		if _, err := resolver.resolve(filepath.Join(tmp, `a\missing.txt`)); err == nil {
+			t.Error("無いファイルを解決できた")
+		}
+		return got, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, paths) {
+		t.Fatalf("got  %q\nwant %q", got, paths)
 	}
 }

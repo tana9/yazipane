@@ -668,8 +668,13 @@ end)
 
 test("Alt+B: 名前で絞り込んだ組を復元する", function()
 	local ctx = yazipane { modal = true, which = { 4, 1 }, input = "WORK",
-		output = { stdout = "home\tC:\\home\tD:\\home\nwork\tC:\\work\tD:\\work" } }
+		output = function(args)
+			local work = "work\tC:\\work\tD:\\work"
+			if args[1] == "--pairs" and args[3] then return { stdout = work } end
+			return { stdout = args[1] == "--pairs" and "home\tC:\\home\tD:\\home\n" .. work or "0" }
+		end }
 	ctx.run("folder-pairs")
+	eq(ctx.commands[2], "--pairs list WORK", "絞り込みは yazipane.exe に任せる")
 	eq(ctx.emitted("cd")[1][1], "C:\\work")
 	local found
 	for _, p in ipairs(ctx.pubs) do if p.kind == "yazipane-cd" then found = p.value end end
@@ -678,7 +683,7 @@ end)
 
 test("Alt+B: 絞り込みに一致しなければ移動しない", function()
 	local ctx = yazipane { modal = true, which = { 4 }, input = "missing",
-		output = { stdout = "home\tC:\\home\tD:\\home" } }
+		output = function(args) return { stdout = args[3] and "" or "home\tC:\\home\tD:\\home" } end }
 	ctx.run("folder-pairs")
 	eq(#ctx.emitted("cd"), 0)
 	eq(ctx.notes[1], "warn:該当するフォルダの組はありません")
