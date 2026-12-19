@@ -1,0 +1,35 @@
+name: 脆弱性の確認
+
+# 使っている Go の標準ライブラリと依存に、既知の脆弱性が無いかを調べる。
+# 新しい脆弱性の公開で、関係のない変更の CI まで失敗しないよう、CI とは分けて動かす。
+on:
+  schedule:
+    - cron: "0 0 * * 1"
+  push:
+    branches: [main]
+    paths:
+      - go.mod
+      - go.sum
+      - .github/workflows/vulncheck.yml
+  pull_request:
+    paths:
+      - go.mod
+      - go.sum
+      - .github/workflows/vulncheck.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  govulncheck:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    # 外部の Action はコミットの SHA で固定する（ci.yml と同じもの）
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...

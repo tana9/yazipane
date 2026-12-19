@@ -22,6 +22,7 @@ local function pane_env(peer, side, id, zoomed)
     YAZIPANE_USER_CONFIG_HOME = os.getenv 'YAZIPANE_USER_CONFIG_HOME',
     YAZIPANE_EXE = os.getenv 'YAZIPANE_EXE',
     YAZIPANE_YA = os.getenv 'YAZIPANE_YA',
+    YAZIPANE_YAZI = os.getenv 'YAZIPANE_YAZI',
     YAZIPANE_NATIVE_RATIO = os.getenv 'YAZIPANE_NATIVE_RATIO',
     YAZIPANE_USER_WEZTERM = os.getenv 'YAZIPANE_USER_WEZTERM',
     YAZIPANE_STATE_DIR = os.getenv 'YAZIPANE_STATE_DIR',

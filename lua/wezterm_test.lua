@@ -262,6 +262,7 @@ test("起動時: 左右の yazi に互いのクライアント ID と設定の�
 	eq(r.set_environment_variables.YAZIPANE_PANE_ID, "12", "右の識別子")
 	eq(l.set_environment_variables.YAZIPANE_SIDE, "left", "左")
 	eq(l.set_environment_variables.YAZIPANE_YA, "ya.exe", "フォーカス通知の可否")
+	eq(l.set_environment_variables.YAZIPANE_YAZI, "yazi.exe", "版を確かめる yazi")
 	-- WezTerm がレジストリの値で上書きするので、別名で受け取って詰め替える
 	eq(l.set_environment_variables.YAZI_CONFIG_HOME, "C:\\gen", "yazi の設定の場所")
 	eq(ctx.wezterm.GLOBAL.yazipane_ids["1"], "12", "ペイン ID → クライアント ID")

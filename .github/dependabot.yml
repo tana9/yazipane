@@ -1,0 +1,12 @@
+# 依存の更新を月に 1 回、プルリクエストで知らせる
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: monthly
+  # SHA で固定した Action（末尾のコメントの版も一緒に更新される）
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly

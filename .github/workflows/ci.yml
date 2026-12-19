@@ -1,9 +1,12 @@
 name: CI
 
+# タグの push では release.yml がこのワークフローを呼び出すので、ここではブランチだけを対象にする
 on:
   push:
+    branches: ['**']
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read

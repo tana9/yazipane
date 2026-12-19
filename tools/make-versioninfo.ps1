@@ -6,6 +6,7 @@ $root = Split-Path $PSScriptRoot -Parent
 Push-Location $root
 try {
     go tool goversioninfo -platform-specific -icon icon/yazipane.ico -manifest app.manifest versioninfo.json
+    if ($LASTEXITCODE -ne 0) { throw 'goversioninfo に失敗しました' }
 }
 finally {
     Pop-Location

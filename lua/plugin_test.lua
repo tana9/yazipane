@@ -1448,11 +1448,51 @@ local function read_file(path)
 end
 
 local function remove_state_dir(dir)
-	for _, name in ipairs { "preview.txt", "layout-left.txt", "layout-right.txt" } do
+	for _, name in ipairs { "preview.txt", "layout-left.txt", "layout-right.txt", "yazi-version.txt" } do
 		os.remove(dir .. "\\" .. name)
 	end
 	os.remove(dir)
 end
+
+-- 動作を確認した yazi の版（main.lua の TESTED_YAZI）
+local TESTED_YAZI = assert(read_file(PLUGIN):match('TESTED_YAZI = "([%d.]+)"'))
+
+test("yazi の版: 確認済みの版は README と同じ", function()
+	local readme = assert(read_file((PLUGIN:gsub("assets[/\\]yazi[/\\]plugins[/\\].*$", "README.md"))))
+	assert(readme:find("yazi `" .. TESTED_YAZI .. "`", 1, true), "README に " .. TESTED_YAZI .. " が無い")
+end)
+
+test("yazi の版: 確認していない版なら 1 回だけ知らせる", function()
+	local dir = temp_state_dir()
+	local env = { YAZIPANE_PEER = "2", YAZIPANE_SIDE = "left", YAZIPANE_STATE_DIR = dir }
+	local function notes(stdout, code)
+		local ctx = load { env = env, output = { stdout = stdout, code = code } }
+		ctx.run("check-version")
+		eq(ctx.commands[1], "--version")
+		return ctx.notes
+	end
+	eq(#notes("Yazi\n    Version: " .. TESTED_YAZI .. " (8dd895c 2026-09-01)\n"), 0, "確認済みの版")
+	eq(#notes("読めない出力"), 0, "版が分からない")
+	local first = notes("Yazi\n    Version: 99.1.2 (abc 2099-01-01)\n")
+	eq(#first, 1, "確認していない版")
+	assert(first[1]:find("^warn:yazi 99%.1%.2 は"), first[1])
+	eq(#notes("Yazi\n    Version: 99.1.2 (abc 2099-01-01)\n"), 0, "同じ版では繰り返さない")
+	eq(#notes("Yazi\n    Version: 99.2.0 (abc 2099-02-01)\n"), 1, "次の版ではもう一度知らせる")
+	remove_state_dir(dir)
+end)
+
+test("yazi の版: 左ペインの起動時だけ確かめる", function()
+	for side, want in pairs { left = 1, right = 0 } do
+		local dir = temp_state_dir()
+		local ctx = load { env = { YAZIPANE_PEER = "2", YAZIPANE_SIDE = side, YAZIPANE_STATE_DIR = dir } }
+		local count = 0
+		for _, args in ipairs(ctx.emitted("plugin")) do
+			if args[2] == "check-version" then count = count + 1 end
+		end
+		eq(count, want, side)
+		remove_state_dir(dir)
+	end
+end)
 
 test("Alt+P: 2 画面での切り替えを保存し、次回起動時に隠した状態を復元する", function()
 	local dir = temp_state_dir()

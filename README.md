@@ -10,6 +10,7 @@ WezTerm 上で [yazi](https://github.com/sxyazi/yazi) を左右 2 画面に並�
 - [bat](https://github.com/sharkdp/bat)（任意。Shift_JIS など UTF-8 以外のテキストのプレビューに色を付ける場合。`scoop install bat`）
 
 動作を確認した組み合わせは Windows 上の yazi `26.9.1` と WezTerm `20240203-110809-5046fc22`。ほかの版では yazi の内部 UI や WezTerm の動作が異なる場合がある。
+確認していない版の yazi で起動すると、その版について 1 回だけ通知する。
 Windows API の定義に使う go-win32api は 64-bit のみを公式のサポート・テスト対象としている。
 
 ## インストール
@@ -255,7 +256,7 @@ WezTerm 側のキー（`Ctrl+Tab` など）は yazi のヘルプには表示さ�
 
 ### yazi / WezTerm の更新後
 
-バージョンを `yazi --version` と `wezterm --version` で確認し、`task test`、`task lint`、`task smoke` を実行する。実画面では `Alt+D`、`Alt+C`、右クリック、ペインの切り替えも確認する。`task smoke` は `%LOCALAPPDATA%\yazipane\smoke` の一時フォルダを使い、普段の yazipane の位置・デバッグログ・保存したフォルダの組には触れない。yazi 本体のログは通常の保存先を使う。
+バージョンを `yazi --version` と `wezterm --version` で確認し、`task test`、`task lint`、`task smoke` を実行する。実画面では `Alt+D`、`Alt+C`、右クリック、ペインの切り替えも確認する。問題が無ければ、確認済みの版（この README と `yazipane.yazi/main.lua` の `TESTED_YAZI`）を更新する。`task smoke` は `%LOCALAPPDATA%\yazipane\smoke` の一時フォルダを使い、普段の yazipane の位置・デバッグログ・保存したフォルダの組には触れない。yazi 本体のログは通常の保存先を使う。
 
 右クリック、ドラッグ、Windows の確認ダイアログやクリップボードは [実機での確認](MANUAL_TEST.md) の手順で一時ファイルを使って試せる。
 

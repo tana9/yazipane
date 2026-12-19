@@ -177,6 +177,7 @@ try {
     $logDir = Get-ChildItem (Join-Path $state 'logs') -Directory | Where-Object Name -Like "*-$($launcher.Id)-*" | Select-Object -First 1
     if (-not $logDir) { throw 'テストのログディレクトリが見つかりません' }
     $plog = Join-Path $logDir.FullName 'plugin-left.log'
+    Test-Step '起動時に yazi の版を確かめる' { (Test-Path $plog) -and (Select-String -Path $plog -Pattern 'yazi version \d+\.\d+\.\d+' -Quiet) }
     Send-Emit $left plugin, yazipane, preview-max-on
     Test-Step 'F3: プレビューの領域を最大化する' { (Test-Path $plog) -and (Select-String -Path $plog -Pattern 'preview-max on -> ratio .*9999' -Quiet) }
     Send-Emit $left plugin, yazipane, preview-max-off

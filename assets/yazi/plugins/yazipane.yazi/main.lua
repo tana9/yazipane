@@ -1398,6 +1398,39 @@ local function refresh_free()
 	end
 end
 
+-- 動作を確認した yazi の版。変えるときは README の「必要なもの」の版も変える。
+local TESTED_YAZI = "26.9.1"
+
+--- yazi が動作を確認していない版なら、その版について 1 回だけ知らせる（setup から左ペインだけで依頼する）。
+--- yazi の内部の部品に依存しているので、更新後に表示や操作がおかしくなったとき、原因に気づけるようにするため。
+local function check_version()
+	if not STATE_DIR then
+		return
+	end
+	local yazi = os.getenv("YAZIPANE_YAZI")
+	local out = Command(yazi ~= nil and yazi ~= "" and yazi or "yazi"):arg({ "--version" }):stdout(Command.PIPED):stderr(Command.PIPED):output()
+	local version = out and out.stdout:match("%d+%.%d+%.%d+")
+	dbg("yazi version " .. tostring(version))
+	if not version or version == TESTED_YAZI then
+		return
+	end
+	local path = STATE_DIR .. "\\yazi-version.txt"
+	local f = io.open(path, "r")
+	local notified = f and f:read("l")
+	if f then
+		f:close()
+	end
+	if notified == version then
+		return
+	end
+	notify(string.format("yazi %s は動作を確認していない版です（確認済み: %s）。表示や操作がおかしければ、yazipane の更新を確かめてください", version, TESTED_YAZI), "warn", 10)
+	f = io.open(path, "w")
+	if f then
+		f:write(version)
+		f:close()
+	end
+end
+
 -- ==== 7. キーの一覧 ====
 
 -- yazipane 独自のキーの一覧（yazi のヘルプ F1 には WezTerm 側のキーが出ないので、まとめて見られるようにする）
@@ -1531,6 +1564,11 @@ function M:setup()
 	if warnings and warnings ~= "" and SIDE == "left" then
 		pcall(notify, warnings, "warn", 10)
 	end
+
+	-- 起動を遅らせないよう、表示の後に別の処理として確かめる
+	if STATE_DIR and SIDE == "left" then
+		ya.emit("plugin", { "yazipane", "check-version" })
+	end
 end
 
 -- keymap.toml の "plugin yazipane <操作>" の <操作> → 処理（プラグインへの引数は 1 語にする）。
@@ -1548,6 +1586,7 @@ local ACTIONS = {
 	explorer = open_explorer,
 	terminal = terminal,
 	free = refresh_free,
+	["check-version"] = check_version,
 	help = show_help,
 	quit = quit_both,
 	["quit-by-peer"] = quit_by_peer,

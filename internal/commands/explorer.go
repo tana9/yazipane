@@ -29,16 +29,13 @@ func Register() error {
 	if err != nil {
 		return common.Errorf("exe の場所が分かりません。")
 	}
-	var done []string
-	for _, parent := range menuParents {
-		if err := registerMenuAt(parent, exe); err != nil {
-			// 途中までの登録を戻し、一部の場所だけ登録された半端な状態を残さない
-			for _, p := range done {
-				_ = deleteKeyTree(registry.CURRENT_USER, p+`\`+menuKey)
-			}
-			return err
-		}
-		done = append(done, parent)
+	entry := menuEntry{
+		label:   menuLabel,
+		icon:    fmt.Sprintf("\"%s\",0", exe),
+		command: fmt.Sprintf("\"%s\" \"%%V\"", exe),
+	}
+	if err := registerMenus(menuParents, entry); err != nil {
+		return err
 	}
 	interop.ShowInfo(fmt.Sprintf(
 		"エクスプローラーの右クリックメニューに「%s」を追加しました。\n\n"+
@@ -48,28 +45,81 @@ func Register() error {
 	return nil
 }
 
-// registerMenuAt は 1 つの登録先（parent）に yazipane のメニューを登録する。
-func registerMenuAt(parent, exe string) error {
-	key, _, err := registry.CreateKey(registry.CURRENT_USER, parent+`\`+menuKey, registry.ALL_ACCESS)
-	if err != nil {
-		return err
-	}
-	err = key.SetStringValue("", menuLabel)
-	if err == nil {
-		err = key.SetStringValue("Icon", fmt.Sprintf("\"%s\",0", exe))
-	}
-	key.Close()
-	if err != nil {
-		return err
-	}
+// menuEntry は 1 つの登録先に書くメニューの内容。
+type menuEntry struct {
+	label, icon, command string
+}
 
-	cmdKey, _, err := registry.CreateKey(registry.CURRENT_USER, parent+`\`+menuKey+`\command`, registry.ALL_ACCESS)
-	if err != nil {
-		return err
+// registerMenus は parents のすべてに entry を登録する。途中で失敗したら、書きかけの場所も含めて登録前の状態に戻す
+// （一部の場所だけ登録された状態を残さず、以前の登録も消さない）。
+func registerMenus(parents []string, entry menuEntry) error {
+	previous := make([]*menuEntry, len(parents))
+	for i, parent := range parents {
+		var err error
+		if previous[i], err = readMenu(parent); err != nil {
+			return err
+		}
 	}
-	err = cmdKey.SetStringValue("", fmt.Sprintf("\"%s\" \"%%V\"", exe))
-	cmdKey.Close()
-	return err
+	for i, parent := range parents {
+		if err := writeMenu(parent, entry); err != nil {
+			for j := range i + 1 {
+				if previous[j] == nil {
+					_ = deleteKeyTree(registry.CURRENT_USER, parents[j]+`\`+menuKey)
+				} else {
+					_ = writeMenu(parents[j], *previous[j])
+				}
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+// readMenu は登録済みのメニューの内容を返す。登録が無ければ nil。
+func readMenu(parent string) (*menuEntry, error) {
+	var entry menuEntry
+	for _, v := range []struct {
+		path, name string
+		out        *string
+	}{
+		{parent + `\` + menuKey, "", &entry.label},
+		{parent + `\` + menuKey, "Icon", &entry.icon},
+		{parent + `\` + menuKey + `\command`, "", &entry.command},
+	} {
+		key, err := registry.OpenKey(registry.CURRENT_USER, v.path, registry.QUERY_VALUE)
+		if err == registry.ErrNotExist {
+			return nil, nil // 一部だけのものは、登録として動かないので戻す対象にしない
+		}
+		if err != nil {
+			return nil, err
+		}
+		*v.out, _, err = key.GetStringValue(v.name)
+		key.Close()
+		if err != nil && err != registry.ErrNotExist {
+			return nil, err
+		}
+	}
+	return &entry, nil
+}
+
+// writeMenu は 1 つの登録先（parent）に yazipane のメニューを書く。
+func writeMenu(parent string, entry menuEntry) error {
+	for _, v := range []struct{ path, name, value string }{
+		{parent + `\` + menuKey, "", entry.label},
+		{parent + `\` + menuKey, "Icon", entry.icon},
+		{parent + `\` + menuKey + `\command`, "", entry.command},
+	} {
+		key, _, err := registry.CreateKey(registry.CURRENT_USER, v.path, registry.SET_VALUE)
+		if err != nil {
+			return err
+		}
+		err = key.SetStringValue(v.name, v.value)
+		key.Close()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Unregister は --unregister: Register で追加したメニューを消す。
