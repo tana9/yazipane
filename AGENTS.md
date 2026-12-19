@@ -78,6 +78,8 @@ yazipane のコードを変更するエージェント向けの注意点。プ�
   標準出力（UTF-8）で結果を返す（`main.go` の `pluginCommands` に一覧があり、実装は `internal/commands/`）。
   新しいサブコマンドは `pluginCommands` に 1 行足す。出力の形式や終了コードを変えるときは `main.lua` 側も合わせる。
   エラーは stderr にメッセージだけを書き、終了コードで知らせる。
+  選択したパスを渡すものは `main.lua` の `run_exe_with_paths` で呼ぶ。多いとコマンドラインの上限を超えるので、最後の引数を
+  `--paths-from-stdin` にして標準入力で渡す（`internal/commands/stdinpaths.go`）。
   結果は出せたが知らせたいこと（`--pairs list` で読めない組を除いた件数など）は、終了コード 0 のまま stderr に書き、`main.lua` 側で警告として通知する。
 - ファイルのコピー / 移動（F5 / F6 / Ctrl+V）は yazi の yank / paste ではなく `internal/commands/fileops.go`（IFileOperation）で行う。
   ユーザーの yank の内容に触れないため。

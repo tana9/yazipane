@@ -113,6 +113,18 @@ local function load(opts)
 			function c:arg(a) args = a return self end
 			function c:stdout() return self end
 			function c:stderr() return self end
+			function c:stdin() return self end
+			function c:spawn()
+				local child = {}
+				function child:write_all(s)
+					ctx.stdin = s
+					if opts.write_error then return false, opts.write_error end
+					return true
+				end
+				function child:start_kill() ctx.killed = true return true end
+				function child:wait_with_output() return c:output() end
+				return child
+			end
 			function c:output()
 				ctx.commands[#ctx.commands + 1] = table.concat(args, " ")
 				local o
@@ -299,6 +311,31 @@ test("F6: 選択があれば選択を対象にする", function()
 	eq(ctx.commands[1], "--same-dir C:\\peer C:\\work")
 	eq(ctx.commands[2], "--transfer move C:\\peer C:\\work\\b.txt C:\\work\\c.txt")
 	eq(ctx.notes[1], "info:2 件を反対ペインへ移動しました")
+end)
+
+--- 引数に収まらない数の選択
+local function many_paths()
+	local paths = {}
+	for i = 1, 400 do paths[i] = string.format("C:\\work\\%03d-%s.txt", i, ("x"):rep(60)) end
+	return paths
+end
+
+test("F5: 選択が多くて引数に収まらなければ標準入力で渡す", function()
+	local paths = many_paths()
+	local ctx = yazipane { hovered = file("a.txt"), selected = selected(table.unpack(paths)), output = { stdout = "400 0 0" } }
+	ctx.run("copy-now")
+	eq(ctx.commands[2], "--transfer copy C:\\peer --paths-from-stdin")
+	eq(ctx.stdin, table.concat(paths, "\n") .. "\n\n")
+	eq(ctx.notes[1], "info:400 件を反対ペインへコピーしました")
+end)
+
+test("F5: 標準入力で渡せなければ止めて通知し、選択を残す", function()
+	local ctx = yazipane { hovered = file("a.txt"), selected = selected(table.unpack(many_paths())), write_error = "書けない" }
+	ctx.run("copy-now")
+	eq(#ctx.commands, 1, "同一フォルダの確認だけ")
+	eq(ctx.killed, true)
+	eq(ctx.notes[1], "error:反対ペインへコピーできません: 書けない")
+	eq(#ctx.emitted("escape"), 0, "選択の解除")
 end)
 
 test("F5: 確認で取り消したら何もしない", function()

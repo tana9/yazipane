@@ -98,10 +98,10 @@ func Build(dst, user string, assets fs.FS, warnings *[]string) error {
 	if err := os.MkdirAll(dst, 0o777); err != nil {
 		return err
 	}
-	if err := buildPlugins(dst, user, assets); err != nil {
+	if err := buildPlugins(dst, user, assets, warnings); err != nil {
 		return err
 	}
-	if err := syncPassthroughDirs(dst, user); err != nil {
+	if err := syncPassthroughDirs(dst, user, warnings); err != nil {
 		return err
 	}
 	if err := syncPassthroughFiles(dst, user); err != nil {
@@ -113,8 +113,21 @@ func Build(dst, user string, assets fs.FS, warnings *[]string) error {
 	return mergeTomlFiles(dst, user, assets, warnings)
 }
 
+// syncUserDir は普段の設定のフォルダをコピーする。中にリンク先の無いリンクがあれば、それだけを除いて警告する
+// （1 つのために yazipane を起動できなくならないよう）。
+func syncUserDir(src, dst string, warnings *[]string) error {
+	broken, err := common.SyncDir(src, dst)
+	if err != nil {
+		return err
+	}
+	if len(broken) > 0 {
+		*warnings = append(*warnings, fmt.Sprintf("リンク先が無い項目 %d 件を除いて読み込みました: %s", len(broken), strings.Join(broken, "、")))
+	}
+	return nil
+}
+
 // syncPassthroughDirs はユーザー設定の flavors 等のフォルダをそのままコピーする（無ければ生成先からも消す）。
-func syncPassthroughDirs(dst, user string) error {
+func syncPassthroughDirs(dst, user string, warnings *[]string) error {
 	for _, name := range passthroughDirs {
 		src := filepath.Join(user, name)
 		outDir := filepath.Join(dst, name)
@@ -123,7 +136,7 @@ func syncPassthroughDirs(dst, user string) error {
 			if !info.IsDir() {
 				return fmt.Errorf("フォルダではありません: %s", src)
 			}
-			if err := common.SyncDir(src, outDir); err != nil {
+			if err := syncUserDir(src, outDir, warnings); err != nil {
 				return err
 			}
 		} else {
@@ -293,7 +306,7 @@ func addTextPreviewers(merged string) (string, error) {
 }
 
 // buildPlugins はユーザーのプラグイン + yazipane.yazi を dst/plugins に揃える。
-func buildPlugins(dst, user string, assets fs.FS) error {
+func buildPlugins(dst, user string, assets fs.FS, warnings *[]string) error {
 	plugins := filepath.Join(dst, "plugins")
 	keep := make(map[string]struct{}, len(ownPlugins))
 	for _, p := range ownPlugins {
@@ -301,7 +314,7 @@ func buildPlugins(dst, user string, assets fs.FS) error {
 	}
 
 	userPlugins := filepath.Join(user, "plugins")
-	if err := copyUserPlugins(userPlugins, plugins, keep); err != nil {
+	if err := copyUserPlugins(userPlugins, plugins, keep, warnings); err != nil {
 		return err
 	}
 	if err := common.Extract(assets, "assets/yazi/plugins", plugins); err != nil {
@@ -310,7 +323,7 @@ func buildPlugins(dst, user string, assets fs.FS) error {
 	return removeUnusedPlugins(plugins, keep)
 }
 
-func copyUserPlugins(userPlugins, plugins string, keep map[string]struct{}) error {
+func copyUserPlugins(userPlugins, plugins string, keep map[string]struct{}, warnings *[]string) error {
 	entries, err := os.ReadDir(userPlugins)
 	if err != nil {
 		if !os.IsNotExist(err) {
@@ -325,9 +338,10 @@ func copyUserPlugins(userPlugins, plugins string, keep map[string]struct{}) erro
 			if slices.ContainsFunc(ownPlugins, func(p string) bool { return strings.EqualFold(p, e.Name()) }) {
 				continue
 			}
-			info, err := os.Stat(filepath.Join(userPlugins, e.Name()))
+			src := filepath.Join(userPlugins, e.Name())
+			info, err := os.Stat(src)
 			if err != nil {
-				if os.IsNotExist(err) && e.Type()&os.ModeSymlink != 0 {
+				if common.IsBrokenLink(src, err) {
 					continue
 				}
 				return err
@@ -336,7 +350,7 @@ func copyUserPlugins(userPlugins, plugins string, keep map[string]struct{}) erro
 				continue
 			}
 			keep[strings.ToLower(e.Name())] = struct{}{}
-			if err := common.SyncDir(filepath.Join(userPlugins, e.Name()), filepath.Join(plugins, e.Name())); err != nil {
+			if err := syncUserDir(src, filepath.Join(plugins, e.Name()), warnings); err != nil {
 				return err
 			}
 		}

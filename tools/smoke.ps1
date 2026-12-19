@@ -131,6 +131,21 @@ try {
     Send-Emit $left reveal, (Join-Path $L 'b.txt'); Send-Emit $left plugin, yazipane, move-now
     Test-Step 'F6: 反対ペインへ移動' { (Test-Path "$R/b.txt") -and -not (Test-Path "$L/b.txt") }
 
+    # コマンドラインの上限（約 32,000 文字）を超える数を選んでもコピーできる（パスを標準入力で渡す）
+    $manySrc = Join-Path $work 'many-src'
+    $manyDst = Join-Path $work 'many-dst'
+    New-Item -ItemType Directory $manySrc, $manyDst | Out-Null
+    1..400 | ForEach-Object { [IO.File]::WriteAllText((Join-Path $manySrc ('{0:000}-{1}.txt' -f $_, ('長' * 30))), '') }
+    Send-Emit $left cd, $manySrc
+    Send-Emit $right cd, $manyDst
+    Test-Step 'F5: ファイルの多いフォルダを開く' { (& $dirsAre $manySrc $manyDst) -and (& $screen) -match '001-長' }
+    Send-Emit $left toggle_all, '--state=on'; Send-Emit $left plugin, yazipane, copy-now
+    Test-Step 'F5: 400 件を選んでもコピーできる' { @(Get-ChildItem $manyDst).Count -eq 400 }
+    Start-Sleep 1   # 結果の通知と選択の解除を待つ
+    Send-Emit $left cd, $L
+    Send-Emit $right cd, $R
+    Test-Step 'F5: 元のフォルダに戻る' { (& $dirsAre $L $R) -and (& $screen) -match 'a\.txt' }
+
     # y / p の共有。間に F5 を挟んでも y の内容は消えない
     Send-Emit $left reveal, (Join-Path $L 'c.txt'); Send-Emit $left yank; Start-Sleep 0.5
     Send-Emit $left reveal, (Join-Path $L 'd.txt'); Send-Emit $left plugin, yazipane, copy-now

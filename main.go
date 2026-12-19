@@ -88,6 +88,11 @@ func runPluginCommand(name string, command func([]string) int, args []string) (c
 			code = 1
 		}
 	}()
+	args, err := commands.ExpandStdinPaths(args, os.Stdin)
+	if err != nil {
+		fmt.Fprint(os.Stderr, err.Error())
+		return 1
+	}
 	return command(args)
 }
 

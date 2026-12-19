@@ -69,13 +69,37 @@ local function failure(code, out, err)
 	return tostring(code and err or out)
 end
 
---- args の後ろに paths を足した新しい表
-local function with_paths(args, paths)
-	local list = { table.unpack(args) }
+-- 引数で渡すパスの合計の上限（バイト）。Windows のコマンドラインは約 32,000 文字までなので、余裕を見て半分にする
+local MAX_PATH_ARGS = 16 * 1024
+
+--- args の後ろに paths を足して yazipane.exe を呼ぶ。戻り値は run_exe と同じ。
+--- 多くて引数に収まらないときは標準入力で渡す（1 行に 1 つ、最後は空行。internal/commands/stdinpaths.go）。
+local function run_exe_with_paths(args, paths)
+	local list, size = { table.unpack(args) }, 0
 	for _, p in ipairs(paths) do
 		list[#list + 1] = p
+		size = size + #p + 3 -- 区切りの空白と引用符
 	end
-	return list
+	if size <= MAX_PATH_ARGS then
+		return run_exe(list)
+	end
+
+	list = { table.unpack(args) }
+	list[#list + 1] = "--paths-from-stdin"
+	local child, err = Command(EXE):arg(list):stdin(Command.PIPED):stdout(Command.PIPED):stderr(Command.PIPED):spawn()
+	if not child then
+		return nil, tostring(err)
+	end
+	local ok, write_err = child:write_all(table.concat(paths, "\n") .. "\n\n")
+	if not ok then
+		child:start_kill()
+		return nil, tostring(write_err)
+	end
+	local out, wait_err = child:wait_with_output()
+	if not out then
+		return nil, tostring(wait_err)
+	end
+	return out.status.code, out.stdout:gsub("%s+$", ""), out.stderr
 end
 
 --- yazipane.exe --transfer / --paste が返す件数（"できた件数 スキップした件数 失敗した件数"）を読む
@@ -812,7 +836,7 @@ local function transfer(action, confirm, targets)
 		end
 	end
 
-	local code, out, err = run_exe(with_paths({ "--transfer", action, dest }, targets))
+	local code, out, err = run_exe_with_paths({ "--transfer", action, dest }, targets)
 	local done = notify_result("反対ペインへ" .. verb, code, out, err)
 	local selected = code ~= nil and show_operation_details(out, true)
 	if done and not selected and not (out or ""):find("\n", 1, true) then
@@ -996,7 +1020,7 @@ local function context_menu(at_cursor)
 			args = { "--context-menu", "--at", tostring(cell.col), tostring(cell.row) }
 		end
 	end
-	local code, out, err = run_exe(with_paths(args, targets))
+	local code, out, err = run_exe_with_paths(args, targets)
 	if not code then
 		return notify("メニューを表示できません: " .. out, "error")
 	end
@@ -1024,7 +1048,7 @@ local function clipboard(move)
 	if #targets == 0 then
 		return
 	end
-	local code, out, err = run_exe(with_paths({ move and "--clipboard-cut" or "--clipboard" }, targets))
+	local code, out, err = run_exe_with_paths({ move and "--clipboard-cut" or "--clipboard" }, targets)
 	if code ~= 0 then
 		return notify("クリップボードに" .. (move and "切り取り" or "コピー") .. "できません: " .. failure(code, out, err), "error")
 	end
@@ -1062,7 +1086,7 @@ local function drag()
 		if result.skipped > 0 then
 			notify(string.format("別のフォルダにある %d 件はドラッグの対象外です", result.skipped), "warn", 5)
 		end
-		local code, out, stderr = run_exe(with_paths({ "--drag" }, targets))
+		local code, out, stderr = run_exe_with_paths({ "--drag" }, targets)
 		if code ~= 0 and code ~= 3 and code ~= 4 then
 			notify("ドラッグできません: " .. failure(code, out, stderr), "error")
 		end

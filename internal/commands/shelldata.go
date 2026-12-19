@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"unicode/utf16"
 	"unsafe"
@@ -65,6 +66,9 @@ func putOnClipboard(paths []string, move bool) int {
 	}
 	defer func() { freeGlobal(hEffect) }()
 
+	// 持ち主のウィンドウを作ってからクリップボードを閉じるまで、同じスレッドで行う必要がある（Go は途中でスレッドを移すことがある）
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	owner, err := interop.CreateOwnerWindow()
 	if err != nil {
 		return writeCommandErr(common.Errorf("クリップボード用ウィンドウを作成できません: %s", err.Error()))

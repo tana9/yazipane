@@ -2,6 +2,7 @@ package commands
 
 import (
 	"fmt"
+	"runtime"
 	"time"
 	"unsafe"
 
@@ -62,6 +63,10 @@ func openClipboard(owner uintptr) bool {
 
 // readClipboardFiles はクリップボードのファイル一覧と、切り取り（移動）かどうかを返す。ファイルが無ければ空の一覧。
 func readClipboardFiles() (files []string, move bool, sequence uint32, err error) {
+	// クリップボードは、開いたスレッドで読み書きして閉じる必要がある（Go は途中でスレッドを移すことがある）
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
 	if !openClipboard(0) {
 		return nil, false, 0, fmt.Errorf("クリップボードを開けません（ほかのアプリが使用中です）")
 	}
@@ -96,6 +101,10 @@ func readClipboardFiles() (files []string, move bool, sequence uint32, err error
 
 // clearClipboard はクリップボードを空にする（切り取ったファイルを貼り付けた後）。
 func clearClipboard(sequence uint32) {
+	// クリップボードは、開いたスレッドで読み書きして閉じる必要がある（Go は途中でスレッドを移すことがある）
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
 	if sequence == 0 || !openClipboard(0) {
 		return
 	}

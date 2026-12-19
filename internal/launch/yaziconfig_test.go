@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -433,7 +434,7 @@ func TestBuildPlugins_一覧を読めなければ生成済みプラグインを�
 	defer windows.CloseHandle(h)
 	out := filepath.Join(tmp, "out")
 	path := writeTestFile(t, out, "plugins/old.yazi/main.lua", "残す")
-	if err := buildPlugins(out, user, fakeAssets(t)); err == nil {
+	if err := buildPlugins(out, user, fakeAssets(t), &[]string{}); err == nil {
 		t.Fatal("一覧を読めない場合にエラーが必要")
 	}
 	if data, err := os.ReadFile(path); err != nil || string(data) != "残す" {
@@ -451,8 +452,35 @@ func TestBuildPlugins_壊れたリンクを無視する(t *testing.T) {
 	if err := os.Symlink(filepath.Join(tmp, "missing"), filepath.Join(plugins, "broken")); err != nil {
 		t.Skipf("リンクを作成できません: %v", err)
 	}
-	if err := buildPlugins(filepath.Join(tmp, "out"), user, fakeAssets(t)); err != nil {
+	if err := buildPlugins(filepath.Join(tmp, "out"), user, fakeAssets(t), &[]string{}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestBuild_プラグインの中のリンク切れは除いて警告する(t *testing.T) {
+	tmp := t.TempDir()
+	user, out := filepath.Join(tmp, "user"), filepath.Join(tmp, "out")
+	writeTestFile(t, user, "plugins/foo.yazi/main.lua", "-- foo")
+	link, target := filepath.Join(user, "plugins", "foo.yazi", "link"), filepath.Join(tmp, "target")
+	if err := os.MkdirAll(target, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	// ジャンクションは権限が無くても作れる
+	if output, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, output)
+	}
+	if err := os.Remove(target); err != nil {
+		t.Fatal(err)
+	}
+	var warnings []string
+	if err := Build(out, user, fakeAssets(t), &warnings); err != nil {
+		t.Fatal(err)
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], link) {
+		t.Fatalf("warnings = %q", warnings)
+	}
+	if data, err := os.ReadFile(filepath.Join(out, "plugins", "foo.yazi", "main.lua")); err != nil || string(data) != "-- foo" {
+		t.Fatalf("%q %v", data, err)
 	}
 }
 

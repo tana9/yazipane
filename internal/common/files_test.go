@@ -22,12 +22,12 @@ func BenchmarkSyncDir_変更なし(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
-	if err := SyncDir(src, dst); err != nil {
+	if _, err := SyncDir(src, dst); err != nil {
 		b.Fatal(err)
 	}
 	b.ResetTimer()
 	for b.Loop() {
-		if err := SyncDir(src, dst); err != nil {
+		if _, err := SyncDir(src, dst); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -62,7 +62,7 @@ func TestSyncDir_コピーしsrcに無いものは消す(t *testing.T) {
 	}
 	writeFile(t, filepath.Join(tmp, "dst", "stale.txt"), "x")
 
-	if err := SyncDir(filepath.Join(tmp, "src"), filepath.Join(tmp, "dst")); err != nil {
+	if _, err := SyncDir(filepath.Join(tmp, "src"), filepath.Join(tmp, "dst")); err != nil {
 		t.Fatal(err)
 	}
 	if got := mustReadFile(t, filepath.Join(tmp, "dst", "a.txt")); got != "a" {
@@ -91,7 +91,7 @@ func TestSyncDir_リンク先をコピーし循環を検出する(t *testing.T) 
 		t.Skipf("リンクを作成できません: %v", err)
 	}
 	dst := filepath.Join(tmp, "dst")
-	if err := SyncDir(src, dst); err != nil {
+	if _, err := SyncDir(src, dst); err != nil {
 		t.Fatal(err)
 	}
 	if got := mustReadFile(t, filepath.Join(dst, "link", "a.txt")); got != "内容" {
@@ -100,7 +100,7 @@ func TestSyncDir_リンク先をコピーし循環を検出する(t *testing.T) 
 	if err := os.Symlink(src, filepath.Join(target, "cycle")); err != nil {
 		t.Fatal(err)
 	}
-	if err := SyncDir(src, dst); err == nil {
+	if _, err := SyncDir(src, dst); err == nil {
 		t.Fatal("循環を検出できません")
 	}
 }
@@ -120,7 +120,7 @@ func TestSyncDir_ファイルと共有リンクとリンク切れ(t *testing.T) 
 		}
 	}
 	dst := filepath.Join(tmp, "dst")
-	if err := SyncDir(src, dst); err != nil {
+	if _, err := SyncDir(src, dst); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"first/file.txt", "second/file.txt", "file.txt"} {
@@ -131,8 +131,17 @@ func TestSyncDir_ファイルと共有リンクとリンク切れ(t *testing.T) 
 	if err := os.Symlink(filepath.Join(tmp, "missing"), filepath.Join(src, "broken")); err != nil {
 		t.Fatal(err)
 	}
-	if err := SyncDir(src, dst); err == nil {
-		t.Fatal("リンク切れを検出できません")
+	// 以前コピーしたものが残っていても、リンク切れになったら生成先から消す
+	writeFile(t, filepath.Join(dst, "broken"), "前回のコピー")
+	broken, err := SyncDir(src, dst)
+	if err != nil || len(broken) != 1 || broken[0] != filepath.Join(src, "broken") {
+		t.Fatalf("リンク切れ: %q %v", broken, err)
+	}
+	if _, err := os.Lstat(filepath.Join(dst, "broken")); !os.IsNotExist(err) {
+		t.Fatalf("リンク切れの項目が残っている: %v", err)
+	}
+	if got := mustReadFile(t, filepath.Join(dst, "file.txt")); got != "内容" {
+		t.Fatal(got)
 	}
 }
 
@@ -146,7 +155,7 @@ func TestSyncDir_ファイルとフォルダの種類が違えば置き換える
 	}
 	writeFile(t, filepath.Join(tmp, "dst", "was-dir"), "old file")
 
-	if err := SyncDir(filepath.Join(tmp, "src"), filepath.Join(tmp, "dst")); err != nil {
+	if _, err := SyncDir(filepath.Join(tmp, "src"), filepath.Join(tmp, "dst")); err != nil {
 		t.Fatal(err)
 	}
 	if got := mustReadFile(t, filepath.Join(tmp, "dst", "was-file")); got != "now file" {
@@ -162,7 +171,7 @@ func TestSyncDir_dst自体がファイルならフォルダに置き換える(t 
 	writeFile(t, filepath.Join(tmp, "src", "a.txt"), "a")
 	writeFile(t, filepath.Join(tmp, "dst"), "file")
 
-	if err := SyncDir(filepath.Join(tmp, "src"), filepath.Join(tmp, "dst")); err != nil {
+	if _, err := SyncDir(filepath.Join(tmp, "src"), filepath.Join(tmp, "dst")); err != nil {
 		t.Fatal(err)
 	}
 	if got := mustReadFile(t, filepath.Join(tmp, "dst", "a.txt")); got != "a" {

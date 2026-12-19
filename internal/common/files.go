@@ -32,15 +32,25 @@ func WriteIfChanged(path string, data []byte) error {
 	return os.Rename(tmp.Name(), path)
 }
 
+// IsBrokenLink は、path を os.Stat したときの err がリンク先の無いリンクによるものかを返す。
+func IsBrokenLink(path string, err error) bool {
+	if !os.IsNotExist(err) {
+		return false
+	}
+	_, err = os.Lstat(path)
+	return err == nil
+}
+
 // SyncDir は src の内容を dst にコピーし、src に無いものを dst から消す。
-func SyncDir(src, dst string) error {
+// 中にあるリンク先の無いリンクは、無いものとして飛ばし、そのパスを broken で返す。
+func SyncDir(src, dst string) (broken []string, err error) {
 	if info, err := os.Stat(dst); err == nil && !info.IsDir() {
 		if err := os.Remove(dst); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if err := os.MkdirAll(dst, 0o777); err != nil {
-		return err
+		return nil, err
 	}
 
 	seen := map[string]struct{}{}
@@ -64,6 +74,10 @@ func SyncDir(src, dst string) error {
 			p := filepath.Join(dir, d.Name())
 			rel := filepath.Join(relative, d.Name())
 			info, err := os.Stat(p)
+			if IsBrokenLink(p, err) {
+				broken = append(broken, p)
+				continue
+			}
 			if err != nil {
 				return err
 			}
@@ -100,9 +114,8 @@ func SyncDir(src, dst string) error {
 		}
 		return nil
 	}
-	err := copyDir(src, "", nil)
-	if err != nil {
-		return err
+	if err := copyDir(src, "", nil); err != nil {
+		return nil, err
 	}
 
 	var staleFiles, staleDirs []string
@@ -127,21 +140,21 @@ func SyncDir(src, dst string) error {
 		return nil
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, p := range staleFiles {
 		if err := os.Remove(p); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
 	// 不要なディレクトリは最上位だけを記録しているため、まとめて消す。
 	for _, p := range staleDirs {
 		if err := os.RemoveAll(p); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return broken, nil
 }
 
 // SameDir は大文字小文字や区切り文字が異なっても同じフォルダなら true。

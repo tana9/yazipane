@@ -20,10 +20,13 @@ $yaziTypesCommit = '4dc7f1b6458c2578f4494f10d468c68c1082214f'     # yazi 26.9 �
 $weztermTypesCommit = '1e6a0b7ac2206b197c741240743e981af37ce292'
 
 $yaziTypes = Join-Path $cache "yazi-$yaziTypesCommit"
-if (-not (Test-Path $yaziTypes)) {
+$yaziTypesFile = Join-Path $yaziTypes 'types.lua'
+if (-not (Test-Path $yaziTypesFile)) {
     New-Item -ItemType Directory -Force $yaziTypes | Out-Null
+    # 途中で失敗したものを次回から使わないよう、別の名前で取得し終えてから置く
     Invoke-WebRequest -UseBasicParsing "https://raw.githubusercontent.com/yazi-rs/plugins/$yaziTypesCommit/types.yazi/main.lua" `
-        -OutFile (Join-Path $yaziTypes 'types.lua')
+        -OutFile "$yaziTypesFile.tmp"
+    Move-Item "$yaziTypesFile.tmp" $yaziTypesFile -Force
 }
 $weztermTypes = Join-Path $cache "wezterm-$weztermTypesCommit"
 if (-not (Test-Path $weztermTypes)) {

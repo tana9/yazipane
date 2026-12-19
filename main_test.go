@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -122,6 +123,24 @@ func Testサブコマンド_exeの入出力(t *testing.T) {
 	}
 	if data, err := os.ReadFile(filepath.Join(dst, "a.txt")); err != nil || string(data) != "内容" {
 		t.Fatalf("コピー先: %q %v", data, err)
+	}
+	// コマンドラインの上限を超える数のパスは標準入力で渡す
+	many := filepath.Join(tmp, "many")
+	if err := os.MkdirAll(many, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	var list strings.Builder
+	for i := range 400 {
+		p := filepath.Join(many, fmt.Sprintf("%03d-%s.txt", i, strings.Repeat("長", 30)))
+		if err := os.WriteFile(p, nil, 0o666); err != nil {
+			t.Fatal(err)
+		}
+		list.WriteString(p + "\n")
+	}
+	transfer := exec.Command(exe, "--transfer", "copy", dst, "--paths-from-stdin")
+	transfer.Stdin = strings.NewReader(list.String() + "\n")
+	if output, err := transfer.CombinedOutput(); err != nil || string(output) != "400 0 0" {
+		t.Fatalf("transfer（標準入力）: %v %q", err, output)
 	}
 	file2 := filepath.Join(src, "別のファイル.txt")
 	missing := filepath.Join(src, "見つからない.txt")
