@@ -931,29 +931,71 @@ test("Alt+C: Unicode の大文字小文字違いを同じ名前として照合�
 	assert(table.concat(ctx.report, "\\n"):find("差はありません", 1, true), table.concat(ctx.report, "\\n"))
 end)
 
+--- f の間に標準出力へ書かれたもの（WezTerm への知らせ）の一覧を返す
+local function captured(f)
+	local written, stdout = {}, io.stdout
+	io.stdout = { write = function(_, s) written[#written + 1] = s end, flush = function() end }
+	local ok, err = pcall(f)
+	io.stdout = stdout
+	assert(ok, err)
+	return written
+end
+
+--- F3 を押す。WezTerm への知らせを返す
+local function toggle_max_preview(ctx)
+	return table.concat(captured(function() ctx.run("preview-max") end))
+end
+
+test("F3: 切り替えるたびに WezTerm に知らせ、途中で 2 画面に戻しても変化として届く値にする", function()
+	local ctx = yazipane()
+	local prefix = "\27]1337;SetUserVar=yazipane_preview="
+	eq(toggle_max_preview(ctx), prefix .. "b24x\7", "on1")
+	eq(toggle_max_preview(ctx), prefix .. "b2Zm\7", "off")
+	eq(toggle_max_preview(ctx), prefix .. "b24w\7", "on0")
+	ctx.run("layout-dual")
+	eq(toggle_max_preview(ctx), prefix .. "b24x\7", "on1")
+end)
+
+test("入れ子の yazi: ペインの中で起動された yazi は反対ペインと連携しない", function()
+	-- 環境変数を引き継ぐので、見分けないと q で反対ペインを終了させ、返事を待つ間は固まって見える
+	local env = { YAZIPANE_EXE = "yazipane.exe", YAZIPANE_PEER = "2", YAZIPANE_SIDE = "left", YAZIPANE_PANE_ID = "1",
+		YAZIPANE_STATE_DIR = "C:\\state", YAZI_ID = "1" }
+	local sleeps = 0
+	local ctx = load { env = env, on_sleep = function() sleeps = sleeps + 1 end }
+	eq(ctx.M.nested, true)
+	ctx.run("quit")
+	eq(#ctx.emitted("quit"), 1, "自分だけ終了する")
+	eq(#ctx.pubs, 0, "反対ペインには何も送らない")
+	eq(sleeps, 0, "返事を待たない")
+	eq(next(ctx.remote), nil, "反対ペインからも受け取らない")
+	eq(toggle_max_preview(ctx), "", "F3 でペインを最大化しない")
+	ctx.run("terminal")
+	eq(ctx.notes[#ctx.notes], "warn:yazipane から起動された yazi ではありません", "ペインの Alt+T が使うファイルに触れない")
+	env.YAZI_ID = ""
+	eq(load { env = env }.M.nested, false, "ペインの yazi（wezterm.lua が YAZI_ID を空で渡す）")
+end)
+
 test("F3: プレビューを最大化し、隠れていた状態も含めて元の比率に戻す", function()
 	local ctx = load()
 	rt.mgr.ratio = { 0, 3, 0 }
-	ctx.run("preview-max-on")
+	toggle_max_preview(ctx)
 	eq(table.concat(rt.mgr.ratio, ","), "0,3,9999")
-	ctx.run("preview-max-on")
-	eq(table.concat(rt.mgr.ratio, ","), "0,3,9999")
-	ctx.run("preview-max-off")
+	toggle_max_preview(ctx)
 	eq(table.concat(rt.mgr.ratio, ","), "0,3,0")
 end)
 
 test("F3: 表示中のレイアウト変更後も最大化し、終了時に変更後の比率に戻す", function()
 	local ctx = load { env = { YAZIPANE_NATIVE_RATIO = "1,3,4" } }
-	ctx.run("preview-max-on")
+	toggle_max_preview(ctx)
 	ctx.run("layout-toggle")
 	eq(table.concat(rt.mgr.ratio, ","), "1,3,9999")
-	ctx.run("preview-max-off")
+	toggle_max_preview(ctx)
 	eq(table.concat(rt.mgr.ratio, ","), "1,3,4")
 end)
 
 test("F3: 手動で 2 画面に戻したときに最大化を解除する", function()
 	local ctx = load()
-	ctx.run("preview-max-on")
+	toggle_max_preview(ctx)
 	ctx.run("layout-dual")
 	eq(table.concat(rt.mgr.ratio, ","), "0,3,2")
 	eq(ctx.state.full_preview, false)
@@ -961,19 +1003,19 @@ end)
 
 test("F3: 最大化中のプレビュー表示切り替えは解除後に反映する", function()
 	local ctx = yazipane()
-	ctx.run("preview-max-on")
+	toggle_max_preview(ctx)
 	ctx.run("preview")
 	eq(table.concat(rt.mgr.ratio, ","), "0,3,9999")
-	ctx.run("preview-max-off")
+	toggle_max_preview(ctx)
 	eq(table.concat(rt.mgr.ratio, ","), "0,3,0")
 end)
 
 test("F3: 反対ペインの表示切り替えは最大化解除後に反映する", function()
 	local ctx = yazipane()
-	ctx.run("preview-max-on")
+	toggle_max_preview(ctx)
 	ctx.remote["yazipane-preview"](true)
 	eq(table.concat(rt.mgr.ratio, ","), "0,3,9999")
-	ctx.run("preview-max-off")
+	toggle_max_preview(ctx)
 	eq(table.concat(rt.mgr.ratio, ","), "0,3,0")
 end)
 
@@ -1064,7 +1106,7 @@ local function open_terminal(shell, last, opts)
 		f:close()
 	end
 	opts = opts or {}
-	opts.env = { YAZIPANE_STATE_DIR = state_dir, YAZIPANE_PANE_ID = id, YAZIPANE_SHELL = shell }
+	opts.env = { YAZIPANE_STATE_DIR = state_dir, YAZIPANE_PANE_ID = id, YAZIPANE_SHELL = shell, YAZIPANE_USER_CONFIG_HOME = opts.user_config }
 	local sleeps = 0
 	opts.on_sleep = function()
 		sleeps = sleeps + 1
@@ -1100,6 +1142,13 @@ test("Alt+T: 移動していない・書き出しが無い・フォルダが消�
 		eq(#ctx.notes, 0, "通知なし")
 	end
 	eq(#open_terminal("cmd.exe", nil).emitted("cd"), 0, "書き出しなし")
+end)
+
+test("Alt+T: シェルの中の yazi は普段の設定で動くよう、設定の場所を戻す", function()
+	local _, cmd = open_terminal("nu", nil, { user_config = "C:\\Users\\me\\.config\\yazi" })
+	eq(cmd:find('& set "YAZI_CONFIG_HOME=C:\\Users\\me\\.config\\yazi"& nu ', 1, true) ~= nil, true, cmd)
+	_, cmd = open_terminal("nu", nil)
+	eq(cmd:find("YAZI_CONFIG_HOME", 1, true), nil, "分からなければ触れない")
 end)
 
 test("Alt+T: シェルごとのコマンド行", function()

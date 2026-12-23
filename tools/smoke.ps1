@@ -116,6 +116,16 @@ try {
     Test-Step 'Alt+T: ターミナルに切り替わる' { (& $screen) -notmatch 'sjis\.txt|a\.txt' -and (& $screen).Trim() }
     Start-Sleep 2   # シェルの初期化を待つ
     $cwdFollows = (& $screen) -notmatch 'Microsoft Windows \[Version'   # cmd ではフォルダを引き継がない
+    # シェルの中で起動した yazi は普段の設定で動き、ペインの yazi に成り代わらない（1 画面のまま、q で反対ペインを巻き込まない）
+    $paneCount = { @(wezterm cli --no-auto-start list --format json | ConvertFrom-Json).Count }
+    $anyZoomed = { @(wezterm cli --no-auto-start list --format json | ConvertFrom-Json | Where-Object is_zoomed).Count -gt 0 }
+    wezterm cli --no-auto-start send-text --pane-id $leftPane --no-paste "yazi`r"
+    Test-Step 'Alt+T: シェルの中で yazi を開ける' { (& $screen) -match 'a\.txt' }
+    Start-Sleep 3   # 2 画面に戻してしまう確認（0.3 秒ごと）が何度か動くのを待つ
+    Test-Step 'Alt+T: シェルの中で yazi を開いている間も 1 画面のまま' { & $anyZoomed } 0
+    wezterm cli --no-auto-start send-text --pane-id $leftPane --no-paste 'q'
+    Test-Step 'Alt+T: q で中の yazi だけがすぐ終わる' { (& $screen) -notmatch 'a\.txt' } 2
+    Test-Step 'Alt+T: 中の yazi の q で反対ペインを終了しない' { (& $paneCount) -eq 2 } 0
     wezterm cli --no-auto-start send-text --pane-id $leftPane --no-paste "cd sub`r"
     Start-Sleep 1
     wezterm cli --no-auto-start send-text --pane-id $leftPane --no-paste "exit`r"
@@ -178,10 +188,12 @@ try {
     if (-not $logDir) { throw 'テストのログディレクトリが見つかりません' }
     $plog = Join-Path $logDir.FullName 'plugin-left.log'
     Test-Step '起動時に yazi の版を確かめる' { (Test-Path $plog) -and (Select-String -Path $plog -Pattern 'yazi version \d+\.\d+\.\d+' -Quiet) }
-    Send-Emit $left plugin, yazipane, preview-max-on
-    Test-Step 'F3: プレビューの領域を最大化する' { (Test-Path $plog) -and (Select-String -Path $plog -Pattern 'preview-max on -> ratio .*9999' -Quiet) }
-    Send-Emit $left plugin, yazipane, preview-max-off
-    Test-Step 'F3: プレビューの領域を元に戻す' { Select-String -Path $plog -Pattern 'preview-max off -> ratio 0,3,2' -Quiet }
+    # F3 は yazi のキーとして受け、WezTerm に知らせてペインも最大化する（実際の F3 をペインに送る）
+    $f3 = [string][char]27 + 'OR'
+    wezterm cli --no-auto-start send-text --pane-id $leftPane --no-paste $f3
+    Test-Step 'F3: プレビューの領域とペインを最大化する' { (& $anyZoomed) -and (Test-Path $plog) -and (Select-String -Path $plog -Pattern 'preview-max on -> ratio .*9999' -Quiet) }
+    wezterm cli --no-auto-start send-text --pane-id $leftPane --no-paste $f3
+    Test-Step 'F3: プレビューの領域と 2 画面を元に戻す' { -not (& $anyZoomed) -and (Select-String -Path $plog -Pattern 'preview-max off -> ratio 0,3,2' -Quiet) }
     Send-Emit $left plugin, yazipane, layout-single
     Test-Step '1 画面: yazi 本来の列の比率になる' { (Test-Path $plog) -and (Select-String -Path $plog -Pattern 'left layout single -> ratio' -Quiet) }
     Send-Emit $left plugin, yazipane, layout-dual
@@ -189,8 +201,6 @@ try {
 
     # 画面を止めて開くもの（エディタなど）の間は 1 画面になり、終わると 2 画面に戻る。
     # エディタは人によって違うので、数秒で終わるコマンドを yazi の shell --block で開いて確かめる。
-    $env:WEZTERM_UNIX_SOCKET = Join-Path $env:USERPROFILE ".local\share\wezterm\gui-sock-$wez"
-    $anyZoomed = { @(wezterm cli --no-auto-start list --format json | ConvertFrom-Json | Where-Object is_zoomed).Count -gt 0 }
     # 1 画面になったことを、コマンドが終わる前（約 9 秒）に確かめる
     $layouts = @(Select-String -Path $plog -Pattern 'left layout').Count
     Send-Emit $left shell, 'ping -n 10 127.0.0.1', '--block'
@@ -198,6 +208,20 @@ try {
     Test-Step '閉じたら 2 画面に戻る' { -not (& $anyZoomed) } 25
     Start-Sleep -Seconds 1
     Test-Step 'エディタなどの開閉では yazi の列を切り替えない' { @(Select-String -Path $plog -Pattern 'left layout').Count -eq $layouts } 1
+
+    # エディタなどを閉じた後は、WezTerm の報告する前面のプロセスが古いことがある。それでも F3 で 2 画面に戻る
+    $offs = @(Select-String -Path $plog -Pattern 'preview-max off').Count
+    wezterm cli --no-auto-start send-text --pane-id $leftPane --no-paste $f3
+    Test-Step 'F3: エディタなどを閉じた後もペインごと最大化する' { & $anyZoomed }
+    wezterm cli --no-auto-start send-text --pane-id $leftPane --no-paste $f3
+    Test-Step 'F3: エディタなどを閉じた後も 2 画面に戻る' { @(Select-String -Path $plog -Pattern 'preview-max off').Count -gt $offs -and -not (& $anyZoomed) }
+
+    # エディタのターミナルなど、Alt+T 以外から yazi を起動すると yazipane の設定のまま動く。それでも反対ペインと連携しない
+    Send-Emit $left shell, 'yazi', '--block'
+    Start-Sleep 4
+    Test-Step '入れ子の yazi: 開いている間も 1 画面のまま' { & $anyZoomed } 0
+    wezterm cli --no-auto-start send-text --pane-id $leftPane --no-paste 'q'
+    Test-Step '入れ子の yazi: q で自分だけ終わり、2 画面に戻る' { (& $paneCount) -eq 2 -and -not (& $anyZoomed) } 5
 
     # 1 画面 / 2 画面の切り替え（Ctrl+Shift+Z）は WezTerm に任せている。WezTerm 側で切り替えても yazi の列が追従する
     $leftPane = (wezterm cli --no-auto-start list --format json | ConvertFrom-Json | Where-Object { $_.cwd -like '*left*' } | Select-Object -First 1).pane_id

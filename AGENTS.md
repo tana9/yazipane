@@ -109,6 +109,15 @@ yazipane のコードを変更するエージェント向けの注意点。プ�
   - `--debug` のときは `wezterm.log`（`task log` で見られる）に前面のプロセスの変化を書く。
 - `Tab` のペイン移動は WezTerm のキーにしない（エディタや入力欄の Tab を奪うため）。yazi の一覧のキーで受け、
   `main.lua` の `switch_pane` が `yazipane_switch` で知らせ、`wezterm.lua` の `user-var-changed` が移動する。
+- `F3` も同じく yazi のキーで受け、`yazipane_preview` で知らせて `wezterm.lua` の `on_preview` がペインを最大化する。以前は WezTerm のキーにして
+  前面のプロセスで yazi かを見分けていたが、エディタを閉じた後も終了した `cmd.exe` が前面と報告され続けることがあり、
+  F3 が yazi だけに届いて 1 画面のまま残った。キーの振り分けに前面のプロセスを使わない。
+- `Alt+T` のシェルを開いている間は、前面のプロセスが yazi のまま報告され続けることがある（実機で確認）。その中で nvim や yazi が代替画面に入ると
+  yazi に戻ったように見えるので、取りこぼしの備え（`auto_zoom`）で 2 画面に戻す前に、ペインの yazi の子プロセスを調べ直す（`has_children`）。
+  `get_foreground_process_info` の `children` は古いことがあるので、`wezterm.procinfo.get_info_for_pid` で取り直す。
+- ペインの中（エディタやシェル）で起動した yazi は `YAZIPANE_*` と `YAZI_CONFIG_HOME` を引き継ぐ。そのままだとペインの yazi に成り代わり、
+  `q` で反対ペインを終了させ、返事を待つ 3 秒は固まって見える。`Alt+T` では設定の場所を普段のものに戻し、それ以外は `main.lua` の
+  `NESTED`（`YAZI_ID` を引き継いでいるか。ペインの yazi には `pane_env` が空で渡す）で見分けて連携を止める。
 - yazi（Windows）はプラグインの `Command` で起動したものをジョブに入れ、終わると子孫もすべて終了させる。起動したまま残したいもの
   （`Alt+N` / `Alt+R` の新しいウィンドウ）は、`internal/commands/newwindow.go` のように yazi を親にして起動する。
 - `Alt+T` のターミナル（`main.lua` の `terminal`）も同じ理由で `Command` を使わず、yazi の `shell --block` に任せる（シェルから開いたアプリまで閉じないため）。

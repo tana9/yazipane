@@ -34,6 +34,8 @@ local function pane_env(peer, side, id, zoomed)
     YAZIPANE_SIDE = side,
     YAZIPANE_PANE_ID = id,
     YAZIPANE_START_ZOOMED = zoomed and '1' or '',
+    -- yazi の中から yazipane を起動すると引き継がれる。main.lua が、ペインの中で起動された yazi を見分けるのに使う
+    YAZI_ID = '',
   }
 end
 
@@ -263,52 +265,20 @@ local function foreground(pane)
     return nil
   end
   local name = (info.executable:match '[^\\/]+$' or info.executable):lower()
-  return name, table.concat(info.argv or {}, ' ')
+  return name, table.concat(info.argv or {}, ' '), info.pid
 end
 
-local full_preview = wezterm.action_callback(function(window, pane)
-  local tab = pane:tab()
-  if not tab then return end
-  local name = foreground(pane)
-  if not name or not BACKGROUND[name] then
-    window:perform_action(act.SendKey { key = 'F3' }, pane)
-    return
+--- yazi が画面を譲って起動したもの（エディタ、シェルなど）がまだ動いているか。
+--- シェルを開いている間も前面のプロセスが yazi のまま報告されることがあり、その中で代替画面を使うもの（nvim など）を開くと
+--- yazi に戻ったように見えるので、yazi の子プロセスを調べ直す。時間がかかるので、2 画面に戻す直前だけ呼ぶ。
+local function has_children(pid)
+  local ok, info = pcall(function() return pid and wezterm.procinfo.get_info_for_pid(pid) end)
+  if not ok or not info then return false end
+  for _, child in pairs(info.children or {}) do
+    if not BACKGROUND[tostring(child.name):lower()] then return true end
   end
-  sync_layout(window, tab)
-  local key = 'yazipane_full_preview_' .. tostring(tab:tab_id())
-  local busy_key = key .. '_busy'
-  if wezterm.GLOBAL[busy_key] then return end
-  local ids = wezterm.GLOBAL.yazipane_ids or {}
-  local id = ids[tostring(pane:pane_id())]
-  if not ya or ya == '' or not id then
-    window:toast_notification('yazipane', 'プレビューを切り替えるには ya.exe が必要です。', nil, 8000)
-    return
-  end
-  local previous = wezterm.GLOBAL[key]
-  local command = previous and 'preview-max-off' or 'preview-max-on'
-  wezterm.GLOBAL[busy_key] = true
-  local ok, success, _, err = pcall(wezterm.run_child_process, { ya, 'emit-to', id, 'plugin', 'yazipane', command })
-  wezterm.GLOBAL[busy_key] = nil
-  if not ok or not success then
-    window:toast_notification('yazipane', 'プレビューを切り替えられません: ' .. tostring(ok and err or success), nil, 8000)
-    return
-  end
-  local zoom_key = 'yazipane_zoom_' .. tostring(tab:tab_id())
-  if previous then
-    wezterm.GLOBAL[key] = nil
-    if not previous.was_zoomed then
-      wezterm.GLOBAL[zoom_key] = false
-      tab:set_zoomed(false)
-    end
-  else
-    local was_zoomed = is_zoomed(tab)
-    wezterm.GLOBAL[key] = { was_zoomed = was_zoomed, pane_id = pane:pane_id() }
-    if not was_zoomed then
-      wezterm.GLOBAL[zoom_key] = true
-      tab:set_zoomed(true)
-    end
-  end
-end)
+  return false
+end
 
 local function active_manager(window, pane)
   local tab = window:active_tab()
@@ -397,7 +367,7 @@ local function watch_yield(window, tab)
             if tostring(q.pane:pane_id()) == key and has_yielded(q.pane) then
               sync_layout(window, now)
               local zoomed = zoom_for(now, q.pane, '画面を使うもの')
-              set_busy_state(now, key, { count = 0, idle = 0, handled = true, zoomed_by_us = zoomed, ime_busy = true })
+              set_busy_state(now, key, { count = 0, idle = 0, handled = true, zoomed_by_us = zoomed, ime_busy = true, yazi_pid = state.yazi_pid })
               sync_layout(window, now, zoomed)
               return
             end
@@ -421,8 +391,35 @@ local function on_return(window, pane)
   if not tab or not state or not state.handled or wezterm.GLOBAL.yazipane_auto_zoom == false then return end
   sync_layout(window, tab)
   local changed = unzoom_for(tab, pane, state)
-  set_busy_state(tab, key, { name = state.name, count = 0, handled = false, zoomed_by_us = false, ime_busy = state.ime_busy })
+  set_busy_state(tab, key, { name = state.name, count = 0, handled = false, zoomed_by_us = false, ime_busy = state.ime_busy, yazi_pid = state.yazi_pid })
   sync_layout(window, tab, changed)
+end
+
+--- F3 でプレビューの最大化が切り替わった知らせが届いたとき。ペインも最大化し、解除したら元の画面数に戻す。
+local function on_preview(window, pane, enabled)
+  local tab = window:active_tab()
+  if not tab then return end
+  -- F3 を受け取れたなら yazi に戻っている。エディタのための 1 画面が残っていれば、先に 2 画面に戻す
+  on_return(window, pane)
+  sync_layout(window, tab)
+  local id = tostring(tab:tab_id())
+  local key, zoom_key = 'yazipane_full_preview_' .. id, 'yazipane_zoom_' .. id
+  if enabled then
+    local was_zoomed = is_zoomed(tab)
+    wezterm.GLOBAL[key] = { was_zoomed = was_zoomed }
+    if not was_zoomed then
+      wezterm.GLOBAL[zoom_key] = true
+      pane:activate()
+      tab:set_zoomed(true)
+    end
+  else
+    local previous = wezterm.GLOBAL[key]
+    wezterm.GLOBAL[key] = nil
+    if previous and not previous.was_zoomed then
+      wezterm.GLOBAL[zoom_key] = false
+      tab:set_zoomed(false)
+    end
+  end
 end
 
 wezterm.on('user-var-changed', function(window, pane, name, value)
@@ -432,6 +429,8 @@ wezterm.on('user-var-changed', function(window, pane, name, value)
   elseif name == 'yazipane_width' then
     -- yazi は画面を譲っている間は描画しないので、1 画面にした後に幅の変化が届いたら、yazi に戻ったということ
     on_return(window, pane)
+  elseif name == 'yazipane_preview' then
+    on_preview(window, pane, value ~= 'off')
   elseif name == 'yazipane_switch' then
     -- yazi の一覧で Tab が押された。1 画面のときの動きも含めて Ctrl+Tab と同じにする
     window:perform_action(act.ActivatePaneDirection 'Next', pane)
@@ -448,14 +447,19 @@ local function auto_zoom(tab, enabled)
   for _, p in ipairs(tab:panes_with_info()) do
     local key = tostring(p.pane:pane_id())
     if ids[key] then
-      local name, cmdline = foreground(p.pane)
+      local name, cmdline, pid = foreground(p.pane)
       local busy = name ~= nil and not BACKGROUND[name]
       local yielded = has_yielded(p.pane)
       local prev = old[key] or {}
+      -- 前面のプロセスが分からなくなっても子プロセスを調べられるよう、ペインの yazi の PID を覚えておく
+      -- （ペインの中で起動された別の yazi と区別するため、クライアント ID も確かめる）
+      local yazi_pid = prev.yazi_pid
+      if name == 'yazi.exe' and cmdline and cmdline:find('--client-id ' .. ids[key], 1, true) then yazi_pid = pid end
       local tracked_name = prev.name
       if enabled then tracked_name = name end
       local s = {
         name = tracked_name,
+        yazi_pid = yazi_pid,
         count = enabled and (busy and (prev.count or 0) + 1 or 0) or prev.count,
         idle = prev.idle,
         seen_busy = prev.seen_busy,
@@ -482,8 +486,13 @@ local function auto_zoom(tab, enabled)
         -- エディタが裏で起動するもの（git.exe など）を、yazi に戻ったと取り違えないよう、yazi か不明のときだけ数える
         s.idle = not yielded and (not name or name == 'yazi.exe') and (s.idle or 0) + 1 or 0
         if (name == 'yazi.exe' and s.idle > 0 and s.seen_busy) or s.idle >= IDLE_CHECKS then
-          changed = unzoom_for(tab, p.pane, s) or changed
-          s.handled, s.seen_busy, s.zoomed_by_us = false, false, false
+          if has_children(yazi_pid) then
+            -- まだ開いている。続けて調べると重いので、また IDLE_CHECKS 回続くまで待つ
+            s.idle, s.seen_busy = 0, false
+          else
+            changed = unzoom_for(tab, p.pane, s) or changed
+            s.handled, s.seen_busy, s.zoomed_by_us = false, false, false
+          end
         end
       end
       state[key] = s
@@ -685,7 +694,6 @@ end
 
 -- WezTerm の既定のキーで足りるものは割り当てない（Ctrl+Shift+Z の 1 画面 / 2 画面、Ctrl+Shift+Alt+矢印の幅の調整など）。
 local our_keys = {
-  { key = 'F3', action = full_preview },
   -- エディタの中でも使えるペインの切り替え（WezTerm の既定ではタブの切り替え）。
   -- 修飾なしの Tab は奪わず、yazi の一覧で押されたときだけ yazipane_switch で受け取る
   { key = 'Tab', mods = 'CTRL', action = act.ActivatePaneDirection 'Next' },

@@ -27,6 +27,17 @@ local SIDE = os.getenv("YAZIPANE_SIDE")
 local STATE_DIR = os.getenv("YAZIPANE_STATE_DIR")
 local PANE_ID = os.getenv("YAZIPANE_PANE_ID")
 local SHELL = os.getenv("YAZIPANE_SHELL")
+local USER_CONFIG = os.getenv("YAZIPANE_USER_CONFIG_HOME") or ""
+
+-- このペインのエディタやシェルの中から起動された yazi か。環境変数を引き継ぐので、そのままだとペインの yazi に
+-- 成り代わり、q で反対ペインを終了させるなどしてしまう。連携せず、ただの yazi として動かす。
+-- YAZI_ID は yazi が子プロセスに渡すもの。ペインの yazi には wezterm.lua が空で渡す
+-- （yazi が自分に設定した値は、起動時の環境を読む os.getenv からは見えない）。
+local NESTED = PANE_ID ~= nil and (os.getenv("YAZI_ID") or "") ~= ""
+M.nested = NESTED
+if NESTED then
+	PEER, SIDE, STATE_DIR, PANE_ID = nil, nil, nil, nil
+end
 
 -- セッションとペインごとに別ファイルへ書き、他のプロセスとの競合を避ける。
 local DEBUG = os.getenv("YAZIPANE_DEBUG") == "1"
@@ -434,19 +445,30 @@ local function end_max_preview(state)
 	state.preview_was_zoomed = nil
 end
 
-local function apply_max_preview(state, enabled)
-	if enabled and not state.full_preview then
+--- プレビューの最大化を切り替え、ペインも最大化する / 戻すよう WezTerm に知らせる（F3）。
+--- WezTerm のキーにすると、yazi が前面かを前面のプロセスで見分けることになるが、その情報は古いことがあり、
+--- yazi だけが切り替わって 1 画面のまま残る。Tab と同じく yazi のキーで受ければ、状態を持つのは yazi だけで済む。
+local toggle_max_preview = ya.sync(function(state)
+	local value
+	if state.full_preview then
+		end_max_preview(state)
+		value = "b2Zm" -- off
+	else
 		state.preview_was_zoomed = state.zoomed
 		state.zoomed = true
 		state.full_preview = true
 		resume_max_preview(state)
-	elseif not enabled then
-		end_max_preview(state)
+		-- 途中で 2 画面に戻すと on が続くので、変化として届くよう値を毎回変える（on0 / on1）
+		state.preview_flag = not state.preview_flag
+		value = state.preview_flag and "b24x" or "b24w"
 	end
 	local r = rt.mgr.ratio
-	dbg(string.format("preview-max %s -> ratio %s,%s,%s", enabled and "on" or "off", r[1], r[2], r[3]))
-end
-local set_max_preview = ya.sync(apply_max_preview)
+	dbg(string.format("preview-max %s -> ratio %s,%s,%s", state.full_preview and "on" or "off", r[1], r[2], r[3]))
+	if not NESTED then
+		io.stdout:write("\27]1337;SetUserVar=yazipane_preview=" .. value .. "\7")
+		io.stdout:flush()
+	end
+end)
 
 --- 今の表示のプレビュー列（右の列）を表示/非表示にする（sync context）。hide が nil なら反転する。
 local function apply_preview(state, hide)
@@ -1352,6 +1374,7 @@ local NOT_FOUND = "?notfound"
 --- このペインを今のフォルダのターミナルに切り替え、シェルを終えたら一覧に戻る（Alt+T）。
 --- シェルの中で移動していれば、一覧も最後にいたフォルダへ移す（nu と PowerShell のみ）。
 --- Command で起動すると、シェルから開いたアプリまで終了時に閉じられる（ジョブ）ので、yazi の shell に任せる。
+--- シェルの中で起動した yazi が普段の yazi になるよう、設定の場所を普段のものに戻す。
 local function terminal()
 	if not (STATE_DIR and PANE_ID) then
 		return notify("yazipane から起動された yazi ではありません", "warn")
@@ -1362,7 +1385,9 @@ local function terminal()
 	os.remove(cwd_file)
 	os.remove(done_file)
 	ya.emit("shell", {
-		'set "YAZIPANE_CWD_FILE=' .. cwd_file .. '"& ' .. shell_command()
+		'set "YAZIPANE_CWD_FILE=' .. cwd_file .. '"& '
+			.. (USER_CONFIG ~= "" and 'set "YAZI_CONFIG_HOME=' .. USER_CONFIG .. '"& ' or "")
+			.. shell_command()
 			-- 9009 は cmd がコマンドを見つけられなかったとき。外側のかっこが無いと、後ろの type まで if の中身になる
 			.. '& (if errorlevel 9009 (if not errorlevel 9010 (echo ' .. NOT_FOUND .. '> "' .. cwd_file .. '")))'
 			.. '& type nul> "' .. done_file .. '"& exit /b 0',
@@ -1591,9 +1616,7 @@ local ACTIONS = {
 	quit = quit_both,
 	["quit-by-peer"] = quit_by_peer,
 	preview = toggle_preview,
-	["preview-max"] = ya.sync(function(state) apply_max_preview(state, not state.full_preview) end),
-	["preview-max-on"] = function() set_max_preview(true) end,
-	["preview-max-off"] = function() set_max_preview(false) end,
+	["preview-max"] = toggle_max_preview,
 	["focus-on"] = ya.sync(function(state) state.focused = true ui.render() end),
 	["focus-off"] = ya.sync(function(state) state.focused = false ui.render() end),
 }

@@ -28,7 +28,7 @@ local function new_pane(id, opts)
 		if not self.fg then
 			return nil
 		end
-		return { executable = "C:\\bin\\" .. self.fg, pid = self.pid, argv = { self.fg } }
+		return { executable = "C:\\bin\\" .. self.fg, pid = self.pid, argv = { self.fg, "--client-id", tostring(11 + self.id) } }
 	end
 	function p:is_alt_screen_active() return not self.yielded end
 	function p:activate() self.tab_.active = self end
@@ -59,6 +59,7 @@ local function new_tab(panes)
 end
 
 --- wezterm.lua を新しく読み込む。opts.env: 環境変数 / opts.alive: 生きている PID → true（既定はすべて生きている）
+--- / opts.children: PID → 子プロセスの名前の一覧
 local function load(opts)
 	opts = opts or {}
 	local env = opts.env or { YAZIPANE_YA = "ya.exe", YAZIPANE_LEFT_ID = "11", YAZIPANE_RIGHT_ID = "12" }
@@ -84,7 +85,9 @@ local function load(opts)
 				if opts.alive and not opts.alive[pid] then
 					return nil
 				end
-				return { pid = pid }
+				local children = {}
+				for i, name in ipairs(opts.children and opts.children[pid] or {}) do children[90000 + i] = { name = name } end
+				return { pid = pid, children = children }
 			end,
 		},
 		time = { call_after = function(_, f) ctx.timers[#ctx.timers + 1] = f end },
@@ -135,6 +138,10 @@ local function load(opts)
 	--- update-status（定期的な確認の 1 回分）
 	function ctx.update()
 		ctx.handlers["update-status"](ctx.window, nil)
+	end
+	--- F3 が押されて yazi がプレビューの最大化を切り替えた知らせ
+	function ctx.preview(pane, value)
+		ctx.handlers["user-var-changed"](ctx.window, pane, "yazipane_preview", value)
 	end
 	--- 自分のキー割り当て（key / mods）の処理
 	function ctx.key(key, mods)
@@ -259,6 +266,7 @@ test("起動時: 左右の yazi に互いのクライアント ID と設定の�
 	eq(l.set_environment_variables.YAZIPANE_PEER, "12", "左の相手")
 	eq(r.set_environment_variables.YAZIPANE_PEER, "11", "右の相手")
 	eq(l.set_environment_variables.YAZIPANE_PANE_ID, "11", "左の識別子")
+	eq(l.set_environment_variables.YAZI_ID, "", "yazi の中から起動しても、入れ子の yazi とみなさない")
 	eq(r.set_environment_variables.YAZIPANE_PANE_ID, "12", "右の識別子")
 	eq(l.set_environment_variables.YAZIPANE_SIDE, "left", "左")
 	eq(l.set_environment_variables.YAZIPANE_YA, "ya.exe", "フォーカス通知の可否")
@@ -318,9 +326,9 @@ test("画面数: 手動変更だけを保存し、一時的なプレビューと
 	end
 	local ok, err = pcall(function()
 		ctx.update()
-		ctx.key("F3", nil).callback(ctx.window, l)
+		ctx.preview(l, "on1")
 		ctx.update()
-		ctx.key("F3", nil).callback(ctx.window, l)
+		ctx.preview(l, "off")
 		ctx.update()
 		l.fg = "nvim.exe"
 		ctx.update()
@@ -513,6 +521,33 @@ test("自動 1 画面: すぐ終わって戻った知らせも無ければ、yaz
 	eq(ctx.tab.zoomed, l)
 	ctx.update()
 	eq(ctx.tab.zoomed, nil)
+end)
+
+test("自動 1 画面: ターミナルの中で nvim や yazi を開いても、シェルが動いている間は 2 画面に戻さない", function()
+	-- シェルを開いている間も、前面のプロセスは yazi のまま報告されることがある（実機で確認）
+	local children = { [1000] = { "file.exe" } }
+	local ctx = load { children = children }
+	local l = ctx.panes()
+	ctx.update()
+	l.yielded = true
+	ctx.update()
+	ctx.timers[#ctx.timers]()
+	eq(ctx.tab.zoomed, l)
+	children[1000] = { "cmd.exe" }
+	l.yielded = false
+	for _ = 1, 10 do ctx.update() end
+	eq(ctx.tab.zoomed, l, "前面が yazi でも戻さない")
+	l.fg = "yazi.exe"
+	l.pid = 5555
+	l.get_foreground_process_info = function() return { executable = "C:\\bin\\yazi.exe", pid = 5555, argv = { "yazi" } } end
+	for _ = 1, 10 do ctx.update() end
+	eq(ctx.tab.zoomed, l, "中で開いた別の yazi が前面でも戻さない")
+	l.get_foreground_process_info = function() return nil end
+	for _ = 1, 10 do ctx.update() end
+	eq(ctx.tab.zoomed, l, "前面が分からなくても戻さない")
+	children[1000] = { "file.exe" }
+	for _ = 1, 4 do ctx.update() end
+	eq(ctx.tab.zoomed, nil, "シェルが終わったら戻す")
 end)
 
 test("自動 1 画面: エディタが裏で git などを起動しても 2 画面に戻さない", function()
@@ -721,20 +756,17 @@ test("Ctrl+Shift+E: 1 画面のとき・同じ幅のときは何もしない", f
 	eq(#ctx.actions, 0, "何もしない")
 end)
 
-test("F3: プレビューを全画面にして元の 2 画面に戻す", function()
+test("F3: yazi からの知らせでペインを最大化し、解除したら元の 2 画面に戻す", function()
 	local ctx = load()
 	local l = ctx.panes()
 	ctx.update()
-	ctx.key("F3", nil).callback(ctx.window, l)
+	ctx.preview(l, "on1")
 	eq(ctx.tab.zoomed, l)
-	eq(ctx.commands[1], "ya.exe emit-to 11 plugin yazipane preview-max-on")
 	ctx.update()
-	eq(#ctx.background, 0)
-	ctx.key("F3", nil).callback(ctx.window, l)
+	ctx.preview(l, "off")
 	eq(ctx.tab.zoomed, nil)
-	eq(ctx.commands[2], "ya.exe emit-to 11 plugin yazipane preview-max-off")
 	ctx.update()
-	eq(#ctx.background, 0)
+	eq(#ctx.background, 0, "列は yazi が自分で切り替えているので伝えない")
 end)
 
 test("F3: 既に 1 画面なら終了後も 1 画面のまま", function()
@@ -742,25 +774,54 @@ test("F3: 既に 1 画面なら終了後も 1 画面のまま", function()
 	local l = ctx.panes()
 	ctx.tab:set_zoomed(true)
 	ctx.update()
-	ctx.key("F3", nil).callback(ctx.window, l)
-	ctx.key("F3", nil).callback(ctx.window, l)
+	ctx.preview(l, "on1")
+	ctx.preview(l, "off")
 	eq(ctx.tab.zoomed, l)
-	eq(table.concat(ctx.commands, ";"), "ya.exe emit-to 11 plugin yazipane preview-max-on;ya.exe emit-to 11 plugin yazipane preview-max-off")
 end)
 
-test("F3: エディタにはキーをそのまま渡し、通知失敗時は画面を変えない", function()
-	local ctx = load { command_error = "error" }
+test("F3: 途中で自分で 2 画面に戻してから、もう一度最大化して解除しても 2 画面に戻る", function()
+	local ctx = load()
 	local l = ctx.panes()
-	l.fg = "nvim.exe"
-	ctx.key("F3", nil).callback(ctx.window, l)
-	eq(ctx.actions[1].action.action, "SendKey")
-	eq(#ctx.commands, 0)
-	l.fg = "yazi.exe"
-	ctx.key("F3", nil).callback(ctx.window, l)
+	ctx.update()
+	ctx.preview(l, "on1")
+	ctx.tab:set_zoomed(false)
+	ctx.update()
+	ctx.preview(l, "on0")
+	eq(ctx.tab.zoomed, l)
+	ctx.preview(l, "off")
 	eq(ctx.tab.zoomed, nil)
-	eq(#ctx.toasts, 1)
 end)
 
+test("F3: 終了したエディタが前面として残っていても、最大化と解除がペインにも伝わる", function()
+	-- 前面のプロセスで yazi かを見分けていたときは、F3 が yazi だけに届いて 1 画面のまま残ることがあった
+	local ctx = load { alive = { [1001] = true } }
+	local l = ctx.panes()
+	ctx.update()
+	l.fg = "cmd.exe"
+	eq(ctx.key("F3", nil), nil, "WezTerm のキーにはしない（エディタやシェルの F3 も奪わない）")
+	ctx.preview(l, "on1")
+	eq(ctx.tab.zoomed, l)
+	ctx.update()
+	ctx.preview(l, "off")
+	eq(ctx.tab.zoomed, nil)
+end)
+
+test("F3: エディタから戻った直後で自動の 1 画面が残っていても、解除したら 2 画面に戻す", function()
+	local ctx = load()
+	local l = ctx.panes()
+	ctx.update()
+	l.yielded = true
+	ctx.update()
+	ctx.timers[#ctx.timers]()
+	eq(ctx.tab.zoomed, l, "自動の 1 画面")
+	l.yielded = false
+	ctx.preview(l, "on1")
+	eq(ctx.tab.zoomed, l)
+	for _ = 1, 5 do ctx.update() end
+	eq(ctx.tab.zoomed, l, "最大化している間は戻さない")
+	ctx.preview(l, "off")
+	eq(ctx.tab.zoomed, nil)
+end)
 -- ---- ウィンドウタイトル ----
 
 test("ウィンドウタイトル: アクティブなペインのファイル名", function()
@@ -804,7 +865,7 @@ test("普段のキー割り当て: 残すが、yazipane のキーと重なるも
 	for _, k in ipairs(ctx.config.keys) do
 		actions[#actions + 1] = type(k.action) == "string" and k.action or (k.action.action or "callback")
 	end
-	eq(table.concat(actions, ","), "user-a,callback,ActivatePaneDirection,ActivatePaneDirection,callback", "キー割り当て")
+	eq(table.concat(actions, ","), "user-a,ActivatePaneDirection,ActivatePaneDirection,callback", "キー割り当て")
 end)
 
 test("普段の設定: 読めなければ記録して、yazipane の設定だけで動く", function()
@@ -815,7 +876,7 @@ end)
 
 test("普段の設定が無くても、yazipane のキーだけで動く", function()
 	local ctx = load()
-	eq(#ctx.config.keys, 4, "F3 / Ctrl+Tab / Ctrl+Shift+Tab / Ctrl+Shift+E")
+	eq(#ctx.config.keys, 3, "Ctrl+Tab / Ctrl+Shift+Tab / Ctrl+Shift+E")
 	eq(ctx.config.inactive_pane_hsb.brightness, 0.5, "非アクティブなペインを暗くする")
 end)
 

@@ -19,7 +19,8 @@ end
 
 -- WezTerm に画面の状態を知らせ、入力画面から一覧へ戻ったときだけ IME をオフにする。
 -- 描画中に外部コマンドを起動せず、アクティブなペインかどうかは WezTerm 側で確かめる。
-if Root and type(Root.redraw) == "function" then
+-- エディタやシェルの中から起動された yazi は知らせない（ペインの yazi に戻ったと取り違えて 2 画面に戻ってしまう）。
+if not yazipane.nested and Root and type(Root.redraw) == "function" then
 	local redraw = Root.redraw
 	local last_layer, last_name, last_width
 	function Root:redraw()

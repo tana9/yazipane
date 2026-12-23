@@ -87,4 +87,22 @@ test("画面の幅が変わったときだけ WezTerm に知らせる", function
 	eq(table.concat(widths, ","), "NDA=,ODA=")
 end)
 
+test("ペインの中で起動された yazi は WezTerm に知らせない", function()
+	local stdout, preload, loaded = io.stdout, package.preload["yazipane"], package.loaded["yazipane"]
+	local writes = {}
+	io.stdout = { write = function(_, text) writes[#writes + 1] = text end, flush = function() end }
+	package.loaded["yazipane"] = nil
+	package.preload["yazipane"] = function() return { setup = function() end, nested = true } end
+	Root = { redraw = function() return "描画" end, _area = { w = 40 } }
+	Current = { click = function() end }
+	cx = { layer = "mgr", active = { current = {} } }
+	local ok, err = pcall(function()
+		dofile(INIT)
+		eq(Root:redraw(), "描画")
+	end)
+	io.stdout, package.preload["yazipane"], package.loaded["yazipane"] = stdout, preload, loaded
+	if not ok then error(err) end
+	eq(#writes, 0)
+end)
+
 T.finish()
